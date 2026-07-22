@@ -1,0 +1,273 @@
+# Technical design
+
+## Product contract
+
+The instrument must read immediately as a dry, close, soft felt upright. It may
+sound subtly procedural under close inspection; it does not need to pass as a
+recording. High velocities become louder and texturally richer but never turn
+into a bright concert grand. The reference aesthetic is Felt Instruments'
+Lekko, not its sample implementation.
+
+Version 0.6.0 seeks its acoustic identity through dispersive waveguide strings,
+state-dependent nonlinear hammer contact, passive unison interaction, causal
+string/soundboard feedback, unequal damping, one-way sympathetic resonance,
+and soundboard-dominant radiation. A broad second-harmonic correction keeps an
+exposed H2 from making the sustain read as an electric piano. These are compact
+perceptual and physical approximations, not a complete mechanical simulation.
+Perceptual success still requires audition; the architecture alone does not
+establish it.
+
+Version 0.6.0 targets:
+
+- native arm64 VST3 and Audio Unit instruments on macOS;
+- Ableton Live 12 as the first host;
+- MIDI 36-96, labelled C1-C6 by Ableton;
+- 32 persistent sounding keys at 48 kHz / 128 samples on a base M1;
+- one canonical preset, dry player-perspective stereo, and no reverb;
+- on/off sustain, sample-accurate note events, and additive re-strikes;
+- deterministic per-key personality with audible but bounded per-strike
+  differences; the canonical Imperfection value is 55%.
+
+The engine contains no sample player, recorded audio, white-noise excitation
+layer, impulse response, convolution, or room algorithm.
+
+## Signal path
+
+```text
+MIDI strike --> seeded force / hardness / lateral / unison conditions
+                                    |
+previous string observation --> nonlinear hysteretic hammer contact
+                                    |
+                                    +--> two-pole felt smoothing
+                                    +--> fractional delayed-opposite force comb
+                                             |
+                                             v
+                                  2- or 3-string waveguide unison
+                                  delay + tuning + dispersion + loss
+                                             |
+                                  passive common/differential bridge mix
+                                             |
+                                  bridge force and tension proxy
+                                    |                         |
+                                    |                         +--> 2 bass/tenor
+                                    |                              longitudinal modes
+                                    |
+                                    +--> quiet direct radiation
+                                    +--> hybrid bridge map --> 72 soundboard modes
+                                                                |            |
+                                                       dry stereo velocity    |
+                                                                             |
+                                      one-sample reciprocal modal-velocity <--+
+                                      return through the same bridge map
+
+main bridge force --> damper-gated, one-way 6-partial/key sympathetic bank
+                  --> same hybrid soundboard drive
+
+key motion/release --> staggered string damping + deterministic modal impacts
+```
+
+## Persistent keys and waveguide strings
+
+Each supported MIDI key owns its resonator state. A note-on injects energy into
+the state already present instead of allocating and clearing a conventional
+voice. Rapid repetitions therefore depend on timing and remaining loop phase.
+Two hammer-contact slots allow a new contact while an earlier one is finishing.
+A 32-key active-set limit steals the quietest released key first.
+
+MIDI 36-42 use two primary waveguide strings; MIDI 43-96 use three. Each is a
+folded digital waveguide with this round-trip topology:
+
+```text
+integer delay
+  -> fractional-delay tuning allpass
+  -> zero, one, or two first-order dispersion allpasses
+  -> folded-nut sign inversion
+  -> passive unison mixer
+  -> one-pole frequency-dependent loss and sub-unity loop gain
+  -> negative bridge reflection + hammer force + returned soundboard wave
+```
+
+The circular delay is constrained to 2-4095 samples. A preparatory stiff-string
+table uses
+
+```text
+f(p) = p f0 sqrt(1 + B p^2)
+```
+
+with register-dependent `B`, deterministic per-key tuning, decay, and
+inharmonicity. The first eight available target partials guide the audible
+waveguide fit; they are not eight separately rendered oscillators. Integer
+delay, fractional tuning, and a shared dispersion coefficient are searched
+together. The fundamental receives the strongest phase-error weight and the
+remaining targets receive progressively smaller weights.
+
+Two dispersion sections are used when the period is at least 10 samples, one
+when it is at least 6 samples, and none in loops too short for a useful section.
+Natural and damped loop loss each combine a scalar gain with a one-pole filter.
+Their fit anchors the fundamental and highest available target among the first
+eight, giving upper partials a shorter decay without placing a bank of exposed
+sine resonators in the audio path.
+
+Changing Imperfection while a key rings does not rebuild that active loop.
+Integer delay and allpass topology are latched until the key is clear, avoiding
+a phase splice that could inject energy. The currently audible waveguide pitch
+is fixed for the life of a ringing note; modal pitch settling is not part of
+the v0.6 primary-string output.
+
+For string arrivals `u_i`, the passive unison stage computes a weighted mean
+`m` and applies
+
+```text
+u'_i = u_i + c (m - u_i)
+```
+
+where `c` ranges from `2e-6` to `8e-6` with Imperfection. The weighted common
+mode is unchanged while differential modes are contracted. Combined with
+unit-magnitude delay/allpass propagation and sub-unity loop loss, this cannot
+create unison energy. It is deliberately weak enough to preserve slow beating;
+most audible inter-string exchange comes through the body return described
+below.
+
+On final key release, each string moves toward independently fitted damper gain
+and loss targets through a 10 ms smoothing stage. Deterministic damper arrival
+is staggered over 0-4.5 ms. Sustain holds the natural-loss targets until pedal
+release. Primary strings in the top register still follow note-off damping;
+only the separate sympathetic bank treats MIDI 89 and above as undamped.
+
+## Hammer contact and expression
+
+Velocity maps independently to perceptual level and texture. Felt and velocity
+set a dark two-pole excitation cutoff, while a signed hammer-position comb
+places physically motivated spectral cancellations. Seeded per-strike values
+alter force, hardness, lateral contact, and unison balance. Wider variation is
+bounded, chosen causally at the strike, and never becomes free-running random
+modulation.
+
+Normal note-on excitation contains no noise burst, fixed beta pulse, or imposed
+force envelope. A dimensionless hammer mass advances against a previous-sample,
+weighted bridge-end string observation. Positive compression generates a
+one-sided power-law felt force with an exponent from 2.20 to 3.00. Small
+loading/unloading hysteresis changes the return path. That physical force is
+bounded for safety, slows the hammer mass, and is returned to each active
+waveguide.
+
+A nominal 0.42-2.40 ms target, derived from Felt, velocity, register, and
+deterministic hardness variation, calibrates hammer velocity and stiffness; it
+does not prescribe the force contour. Contact normally ends when compression
+has cleared and the hammer is receding. A longer bound of three nominal contact
+periods plus the force-comb history is a safety timeout.
+
+Before injection, force passes through two cascaded one-pole smoothers. Each
+string receives the smoothed force minus a linearly interpolated delayed copy;
+the delay is the hammer-position fraction of that string's period. This
+feed-forward 512-sample history implements the strike-position comb without a
+time-varying element in the waveguide feedback loop. Lateral and asymmetry
+conditions redistribute force between unison members.
+
+Randomness never uses a clock or `std::random_device`. A fixed patch seed is
+hashed with MIDI note and strike index, so equal parameters and event timing
+render bit-identically while successive strikes can still differ.
+
+## Soundboard drive, radiation, and reciprocal return
+
+Waveguide bridge force is the difference between each incoming and reflected
+wave. Per-key signed bridge weights combine the unison, after which normalized
+one- and two-pole radiation paths are blended 60/40. The same radiation shape
+is used for the quiet direct signal, the body drive, and the returned body
+velocity.
+
+A broad peaking-EQ dip is centered at `2.05 f0` with Q 1.8. Its depth is -4 dB
+through MIDI 72, then smooth-fades to 0 dB by MIDI 90. Separate filter state is
+kept for direct radiation, soundboard drive, and soundboard return. This is a
+voicing correction for the hollow H2 emphasis of a bare delay loop, not an
+attempt to remove the acoustic second partial.
+
+Each key drives both a bass/treble bridge map and an interpolated position
+across four bridge regions. Every soundboard mode receives the same hybrid
+mixture: 88% from the established bass/treble map and 12% from the four-region
+map. The soundboard contains 48 irregular lower modes and 24 short modes from
+roughly 2.2-9 kHz. Output is modal velocity, not displacement, and each mode
+has separate signed left/right radiation shapes.
+
+The board also has an explicit causal return path. Its modal velocity is sent
+back through the same signed bass/treble and regional coupling coefficients
+used on input, yielding six return ports. Those ports are stored for one sample,
+interpolated at each key's bridge position, passed through that key's radiation
+and H2 filters, and injected into each string through the same per-string bridge
+weight. Bridge mobility is `0.0005`. Feedback participation is full for board
+modes through 1.4 kHz, smooth-fades to zero at 3.2 kHz, and is zero above that
+point; all 72 modes still contribute to stereo radiation.
+
+This matched drive/return topology is the v0.6 reciprocal modal-velocity
+soundboard approximation. It supplies body-dependent decay and inter-string
+exchange while retaining a one-sample causal boundary. It is not a measured
+bridge impedance or a claim of exact energy calibration.
+
+## Sympathetic and secondary strings
+
+Every supported key owns a secondary bank with up to six inharmonic modal
+partials; modes above 42% of sample rate are disabled. The main four-region
+bridge signal excites a key's bank only while that key is held, the sustain
+pedal is down, or its MIDI note is 89 or higher. Closing a damper removes drive
+and moves the bank toward a short damped decay.
+
+Secondary output is routed onward into the body but never returns to its own
+input or to a primary string. This one-way topology is stable and inexpensive.
+Small deterministic detuning grows above MIDI 72 for restrained
+secondary-string or duplex-like color. The bank is a harmonically selective
+sympathetic approximation, not a reciprocal network of every physical string.
+
+## Longitudinal component
+
+Squared transverse-velocity estimates from the active waveguides are summed,
+high-pass filtered at 32 Hz, and bounded to form a tension-change proxy. That
+nonlinear signal drives two short longitudinal resonators plus a small direct
+term. The layer is strongest through MIDI 54 and fades to zero by MIDI 68. It
+is mixed quietly into bridge excitation for subtle wound-string strain, not as
+a clearly audible metallic oscillator or waveguide pitch modulation.
+
+## Mechanics
+
+Key-bed impact, key release, and damper contact each excite a deterministic
+cluster of four short damped modes. Frequencies, losses, and signed gains are
+chosen at event start from the fixed key and strike seed; sample-by-sample
+output then comes from oscillator state, not newly generated noise. Mechanics
+scales this optional intimate-detail layer. Hammer/string contact, staggered
+damper timing, and tonal damping remain active at Mechanics zero.
+
+## Stereo and output
+
+The quiet direct bridge-force path uses equal-power player-perspective panning
+from bass-left to treble-right. The soundboard uses its own signed stereo mode
+shapes; Stereo width scales both mappings continuously to mono. Modal-velocity
+body output dominates the final mix, keeping the result dry and structural
+rather than reverberant.
+
+A static output safety knee is inactive below approximately -0.9 dBFS and
+bounds only pathological dense peaks. Normal notes and chords do not pass
+through a compressor.
+
+## Verification gates
+
+The pure C++ core is shared by the plugin, deterministic WAV renderer, and
+CTest executable. The renderer uses one event list for both audio execution and
+MIDI export and rejects note-pair matching that would change the event count.
+Automated gates cover:
+
+- exact silence before MIDI, finite output, and reset/re-render determinism;
+- monotonic velocity RMS, sustain/damper behavior, and overlapping note
+  ownership;
+- persistent energy across repeated strikes and deterministic but non-identical
+  fresh strikes across Imperfection settings;
+- waveguide fundamental accuracy without octave errors at low, normal, and
+  high supported sample rates;
+- a pitched string-driven onset with Mechanics at zero;
+- causal, subordinate one-way sympathetic buildup;
+- exact clearing of primary strings, sympathetic modes, longitudinal modes,
+  soundboard, and DC state;
+- mono-width collapse, supported sample rates, and the 32-key active cap;
+- bounded extended full-pedal and maximum-Imperfection stress renders.
+
+Listening across the supported range remains the final acoustic gate.
+Automated checks protect behavior, tuning, determinism, and stability; they do
+not establish that the result sounds convincingly like a felt upright.

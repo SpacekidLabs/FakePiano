@@ -1,0 +1,2244 @@
+#include "FeltPianoEngine.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace additivepiano
+{
+namespace
+{
+constexpr float pi = 3.14159265358979323846f;
+constexpr float twoPi = 2.0f * pi;
+
+float coefficientForTime (float seconds, double sampleRate) noexcept
+{
+    return std::exp (-1.0f / std::max (1.0f, seconds * static_cast<float> (sampleRate)));
+}
+
+float radiusForT60 (float seconds, double sampleRate) noexcept
+{
+    return std::pow (0.001f, 1.0f / std::max (1.0f, seconds * static_cast<float> (sampleRate)));
+}
+
+float organicAmount (float imperfection) noexcept
+{
+    const auto value = std::clamp (imperfection, 0.0f, 1.0f);
+    return value * (0.45f + 0.55f * value);
+}
+
+float plateModeShape (int xOrder, int yOrder, float x, float y) noexcept
+{
+    return std::sin (pi * static_cast<float> (xOrder) * x)
+           * std::sin (pi * static_cast<float> (yOrder) * y);
+}
+
+std::array<float, 4> bridgeRegionWeights (float position) noexcept
+{
+    std::array<float, 4> weights {};
+    const auto scaled = 3.0f * std::clamp (position, 0.0f, 1.0f);
+    const auto lower = std::clamp (static_cast<int> (scaled), 0, 3);
+    const auto upper = std::min (3, lower + 1);
+    const auto fraction = scaled - static_cast<float> (lower);
+    weights[static_cast<std::size_t> (lower)] = 1.0f - fraction;
+    weights[static_cast<std::size_t> (upper)] += fraction;
+    return weights;
+}
+
+float safetyLimit (float sample) noexcept
+{
+    constexpr float knee = 0.90f;
+    const auto magnitude = std::abs (sample);
+    if (magnitude <= knee)
+        return sample;
+
+    const auto limited = knee + (1.0f - knee)
+                                    * std::tanh ((magnitude - knee) / (1.0f - knee));
+    return std::copysign (limited, sample);
+}
+
+float allpassPhase (float coefficient, float omega) noexcept
+{
+    const auto cosine = std::cos (omega);
+    const auto sine = std::sin (omega);
+    const auto numeratorPhase = std::atan2 (-sine, coefficient + cosine);
+    const auto denominatorPhase = std::atan2 (-coefficient * sine,
+                                               1.0f + coefficient * cosine);
+    auto phase = numeratorPhase - denominatorPhase;
+    if (phase > 0.0f)
+        phase -= twoPi;
+    return phase;
+}
+
+float onePoleMagnitude (float pole, float omega) noexcept
+{
+    const auto denominator = std::sqrt (1.0f + pole * pole
+                                        - 2.0f * pole * std::cos (omega));
+    return (1.0f - pole) / std::max (denominator, 1.0e-8f);
+}
+
+float onePolePhase (float pole, float omega) noexcept
+{
+    return -std::atan2 (pole * std::sin (omega),
+                        1.0f - pole * std::cos (omega));
+}
+} // namespace
+
+void FeltPianoEngine::Mode::clear() noexcept
+{
+    state1 = 0.0f;
+    state2 = 0.0f;
+    pendingExcitation = 0.0f;
+    dampingDelaySamples = 0;
+}
+
+float FeltPianoEngine::Mode::process (float coefficientSmoothing,
+                                      float pitchSmoothing) noexcept
+{
+    targetCosine += pitchSmoothing * pitchRelaxScale
+                    * (settledCosine - targetCosine);
+    cosine += coefficientSmoothing * (targetCosine - cosine);
+    currentRadius += coefficientSmoothing * (targetRadius - currentRadius);
+    const auto coefficient1 = 2.0f * currentRadius * cosine;
+    const auto coefficient2 = -(currentRadius * currentRadius);
+    const auto output = coefficient1 * state1 + coefficient2 * state2 + pendingExcitation;
+    pendingExcitation = 0.0f;
+    state2 = state1;
+    state1 = std::abs (output) < 1.0e-20f ? 0.0f : output;
+    return output;
+}
+
+float FeltPianoEngine::FirstOrderAllpass::process (float input) noexcept
+{
+    const auto output = coefficient * input + inputState
+                        - coefficient * outputState;
+    inputState = input;
+    outputState = std::abs (output) < 1.0e-20f ? 0.0f : output;
+    return outputState;
+}
+
+void FeltPianoEngine::FirstOrderAllpass::clear() noexcept
+{
+    inputState = 0.0f;
+    outputState = 0.0f;
+}
+
+float FeltPianoEngine::WaveguideString::readIncoming() noexcept
+{
+    auto value = primingSamples > 0
+                     ? 0.0f
+                     : delayLine[static_cast<std::size_t> (writeIndex)];
+    value = tuning.process (value);
+    for (int section = 0; section < dispersionSectionCount; ++section)
+        value = dispersion[static_cast<std::size_t> (section)].process (value);
+    incoming = -value; // The folded nut reflection supplies the second sign.
+    return incoming;
+}
+
+void FeltPianoEngine::WaveguideString::writeReflected (float value) noexcept
+{
+    reflected = std::abs (value) < 1.0e-20f ? 0.0f : value;
+    delayLine[static_cast<std::size_t> (writeIndex)] = reflected;
+    if (++writeIndex >= delaySamples)
+        writeIndex = 0;
+    if (primingSamples > 0)
+        --primingSamples;
+}
+
+void FeltPianoEngine::WaveguideString::clear() noexcept
+{
+    writeIndex = 0;
+    primingSamples = delaySamples;
+    tuning.clear();
+    for (auto& section : dispersion)
+        section.clear();
+    lossState = 0.0f;
+    incoming = 0.0f;
+    previousIncoming = 0.0f;
+    reflected = 0.0f;
+    dampingDelaySamples = 0;
+    currentLoopGain = naturalLoopGain;
+    targetLoopGain = naturalLoopGain;
+    currentLossPole = naturalLossPole;
+    targetLossPole = naturalLossPole;
+}
+
+void FeltPianoEngine::MechanicalTransient::start (TransientType type,
+                                                   double newSampleRate,
+                                                   std::uint64_t seed,
+                                                   float velocityTexture,
+                                                   float variation,
+                                                   float registerPosition,
+                                                   int delay) noexcept
+{
+    random.reseed (seed);
+    active = true;
+    delaySamples = std::max (0, delay);
+    attackState = 1.0f;
+    decayState = 1.0f;
+
+    float attackMs = 0.05f;
+    float baseGain = 0.08f;
+    std::array<float, mechanicalModeCount> frequencies {};
+    std::array<float, mechanicalModeCount> decayTimes {};
+    std::array<float, mechanicalModeCount> weights {};
+
+    switch (type)
+    {
+        case TransientType::keyBed:
+            attackMs = 0.025f;
+            baseGain = 0.72f * (0.65f + 0.45f * velocityTexture);
+            frequencies = { 650.0f, 820.0f, 1080.0f, 1430.0f };
+            decayTimes = { 0.0080f, 0.0062f, 0.0045f, 0.0032f };
+            weights = { 0.43f, -0.29f, 0.18f, -0.10f };
+            break;
+        case TransientType::keyRelease:
+            attackMs = 0.050f;
+            baseGain = 0.0085f;
+            frequencies = { 185.0f, 315.0f, 545.0f, 875.0f };
+            decayTimes = { 0.022f, 0.017f, 0.012f, 0.0085f };
+            weights = { 0.46f, -0.27f, 0.17f, -0.10f };
+            break;
+        case TransientType::damper:
+            attackMs = 0.18f;
+            baseGain = 0.0105f;
+            frequencies = { 76.0f, 138.0f, 238.0f, 405.0f };
+            decayTimes = { 0.055f, 0.044f, 0.032f, 0.021f };
+            weights = { 0.50f, -0.26f, 0.15f, -0.09f };
+            break;
+    }
+
+    if (type == TransientType::keyBed)
+    {
+        const auto upper = std::clamp (registerPosition, 0.0f, 1.0f);
+        const auto registerScale = 1.0f
+                                   + 2.6f
+                                         * std::pow (upper, 1.4f);
+        for (auto& frequency : frequencies)
+            frequency *= registerScale;
+        weights[0] *= 1.0f - 0.45f * upper;
+        weights[1] *= 1.0f - 0.20f * upper;
+        weights[2] *= 1.0f + 0.80f * upper;
+        weights[3] *= 1.0f + 1.80f * upper;
+    }
+
+    const auto variationGain = std::pow (10.0f, variation * 2.0f / 20.0f);
+    gain = baseGain * variationGain;
+    attackCoefficient = coefficientForTime (attackMs * 0.001f, newSampleRate);
+    decayCoefficient = radiusForT60 (
+        *std::max_element (decayTimes.begin(), decayTimes.end()), newSampleRate);
+
+    float weightNormalisation = 0.0f;
+    for (int index = 0; index < mechanicalModeCount; ++index)
+    {
+        const auto frequencyVariation = 1.0f + 0.035f * variation
+                                        + 0.025f * random.nextSignedFloat();
+        const auto decayVariation = std::exp (0.12f * random.nextSignedFloat());
+        const auto gainVariation = 1.0f + 0.12f * random.nextSignedFloat();
+        const auto frequency = std::min (
+            0.42f * static_cast<float> (newSampleRate),
+            frequencies[static_cast<std::size_t> (index)] * frequencyVariation);
+        const auto rotation = twoPi * frequency / static_cast<float> (newSampleRate);
+        oscillatorSin[static_cast<std::size_t> (index)] = 0.0f;
+        oscillatorCos[static_cast<std::size_t> (index)] = 1.0f;
+        rotationSin[static_cast<std::size_t> (index)] = std::sin (rotation);
+        rotationCos[static_cast<std::size_t> (index)] = std::cos (rotation);
+        modalDecay[static_cast<std::size_t> (index)] = radiusForT60 (
+            decayTimes[static_cast<std::size_t> (index)] * decayVariation,
+            newSampleRate);
+        modalGain[static_cast<std::size_t> (index)]
+            = weights[static_cast<std::size_t> (index)] * gainVariation;
+        weightNormalisation += std::abs (modalGain[static_cast<std::size_t> (index)]);
+    }
+
+    const auto modalScale = 0.58f / std::max (0.1f, weightNormalisation);
+    for (auto& modeGain : modalGain)
+        modeGain *= modalScale;
+}
+
+float FeltPianoEngine::MechanicalTransient::process() noexcept
+{
+    if (! active)
+        return 0.0f;
+
+    if (delaySamples > 0)
+    {
+        --delaySamples;
+        return 0.0f;
+    }
+
+    attackState *= attackCoefficient;
+    decayState *= decayCoefficient;
+    const auto envelope = 1.0f - attackState;
+    float modalOutput = 0.0f;
+    for (int index = 0; index < mechanicalModeCount; ++index)
+    {
+        const auto arrayIndex = static_cast<std::size_t> (index);
+        const auto decay = modalDecay[arrayIndex];
+        const auto nextSin = (oscillatorSin[arrayIndex] * rotationCos[arrayIndex]
+                              + oscillatorCos[arrayIndex] * rotationSin[arrayIndex])
+                             * decay;
+        const auto nextCos = (oscillatorCos[arrayIndex] * rotationCos[arrayIndex]
+                              - oscillatorSin[arrayIndex] * rotationSin[arrayIndex])
+                             * decay;
+        oscillatorSin[arrayIndex] = nextSin;
+        oscillatorCos[arrayIndex] = nextCos;
+        modalOutput += modalGain[arrayIndex] * nextSin;
+    }
+
+    if (decayState < 1.0e-5f)
+    {
+        clear();
+        return 0.0f;
+    }
+
+    return modalOutput * envelope * gain;
+}
+
+void FeltPianoEngine::MechanicalTransient::clear() noexcept
+{
+    active = false;
+    delaySamples = 0;
+    attackState = 0.0f;
+    decayState = 0.0f;
+    oscillatorSin.fill (0.0f);
+    oscillatorCos.fill (1.0f);
+    rotationSin.fill (0.0f);
+    rotationCos.fill (1.0f);
+    modalDecay.fill (0.0f);
+    modalGain.fill (0.0f);
+}
+
+float FeltPianoEngine::MechanicalTransient::approximateLevel() const noexcept
+{
+    return active ? std::abs (gain * decayState) : 0.0f;
+}
+
+float FeltPianoEngine::HammerContact::processForce (float stringPosition) noexcept
+{
+    if (! active)
+        return 0.0f;
+
+    float force = 0.0f;
+    if (! contactFinished)
+    {
+        const auto scaledStringPosition = std::clamp (
+            stringPosition * stringMotionScale, -0.45f, 0.45f);
+        const auto stringVelocity = scaledStringPosition - previousStringPosition;
+        previousStringPosition = scaledStringPosition;
+
+        // A dimensionless hammer mass advances into the previous-sample string
+        // displacement. The modal resonators contain a leading sample of delay,
+        // so this one-sided nonlinear contact has no algebraic feedback loop.
+        hammerPosition += hammerVelocity;
+        const auto compression = hammerPosition - scaledStringPosition;
+        const auto compressionRate = hammerVelocity - stringVelocity;
+        if (compression > 0.0f)
+        {
+            compressionStarted = true;
+            const auto loadingScale = compressionRate >= 0.0f
+                                          ? 1.0f + feltHysteresis
+                                          : 1.0f - feltHysteresis;
+            const auto boundedCompression = std::min (compression, 2.0f);
+            const auto physicalForce = std::min (
+                0.25f,
+                hammerStiffness * std::pow (boundedCompression, hammerExponent)
+                    * loadingScale);
+            hammerVelocity -= physicalForce;
+            force = physicalForce * forceNormalisation;
+        }
+        else if (compressionStarted && compressionRate <= 0.0f && sampleIndex > 2)
+        {
+            contactFinished = true;
+            releaseSamplesRemaining = maximumDelaySamples + 1;
+        }
+
+        if (sampleIndex >= maximumContactSamples)
+        {
+            contactFinished = true;
+            releaseSamplesRemaining = maximumDelaySamples + 1;
+        }
+    }
+
+    for (std::size_t index = forceHistory.size() - 1; index > 0; --index)
+        forceHistory[index] = forceHistory[index - 1];
+    forceHistory.front() = force;
+
+    ++sampleIndex;
+    if (contactFinished && --releaseSamplesRemaining <= 0)
+        active = false;
+    return force;
+}
+
+float FeltPianoEngine::HammerContact::processStringExcitation (int stringIndex,
+                                                                float force) noexcept
+{
+    const auto index = static_cast<std::size_t> (
+        std::clamp (stringIndex, 0, maximumPrimaryStrings - 1));
+    auto& state = excitationStates[index];
+    auto& state2 = excitationStates2[index];
+    const auto coefficient = excitationCoefficients[index];
+    state += coefficient * (force - state);
+    state2 += coefficient * (state - state2);
+
+    auto& history = hammerCombHistory[index];
+    auto& writeIndex = hammerCombWriteIndices[index];
+    history[static_cast<std::size_t> (writeIndex)] = state2;
+    const auto delay = std::clamp (hammerCombDelaySamples[index], 0.0f,
+                                   static_cast<float> (maximumHammerCombDelaySamples - 2));
+    const auto integerDelay = static_cast<int> (delay);
+    const auto fraction = delay - static_cast<float> (integerDelay);
+    auto firstIndex = writeIndex - integerDelay;
+    if (firstIndex < 0)
+        firstIndex += maximumHammerCombDelaySamples;
+    auto secondIndex = firstIndex - 1;
+    if (secondIndex < 0)
+        secondIndex += maximumHammerCombDelaySamples;
+    const auto delayed = history[static_cast<std::size_t> (firstIndex)]
+                         + fraction
+                               * (history[static_cast<std::size_t> (secondIndex)]
+                                  - history[static_cast<std::size_t> (firstIndex)]);
+    if (++writeIndex >= maximumHammerCombDelaySamples)
+        writeIndex = 0;
+
+    // A force and its delayed opposite form the reciprocal hammer-position
+    // comb without placing a time-varying filter in the feedback loop.
+    return stringGains[index] * (state2 - delayed);
+}
+
+float FeltPianoEngine::HammerContact::forceForDelay (int delaySamples) const noexcept
+{
+    const auto index = std::clamp (delaySamples, 0,
+                                   static_cast<int> (forceHistory.size()) - 1);
+    return forceHistory[static_cast<std::size_t> (index)];
+}
+
+void FeltPianoEngine::HammerContact::clear() noexcept
+{
+    active = false;
+    compressionStarted = false;
+    contactFinished = false;
+    sampleIndex = 0;
+    contactSamples = 1;
+    maximumContactSamples = 1;
+    maximumDelaySamples = 0;
+    releaseSamplesRemaining = 0;
+    bodyGain = 0.0f;
+    hammerPosition = 0.0f;
+    hammerVelocity = 0.0f;
+    hammerStiffness = 0.0f;
+    hammerExponent = 2.5f;
+    forceNormalisation = 1.0f;
+    stringMotionScale = 1.0f;
+    previousStringPosition = 0.0f;
+    feltHysteresis = 0.0f;
+    modeGains.fill (0.0f);
+    observationGains.fill (0.0f);
+    stringGains.fill (0.0f);
+    stringObservationGains.fill (0.0f);
+    excitationStates.fill (0.0f);
+    excitationStates2.fill (0.0f);
+    excitationCoefficients.fill (0.0f);
+    hammerCombDelaySamples.fill (0.0f);
+    hammerCombWriteIndices.fill (0);
+    for (auto& history : hammerCombHistory)
+        history.fill (0.0f);
+    forceHistory.fill (0.0f);
+}
+
+float FeltPianoEngine::HammerContact::approximateLevel() const noexcept
+{
+    return active ? bodyGain / static_cast<float> (std::max (1, contactSamples)) : 0.0f;
+}
+
+float FeltPianoEngine::LongitudinalMode::process (float input) noexcept
+{
+    const auto output = coefficient1 * state1 + coefficient2 * state2
+                        + inputGain * input;
+    state2 = state1;
+    state1 = std::abs (output) < 1.0e-20f ? 0.0f : output;
+    return output * outputGain;
+}
+
+void FeltPianoEngine::LongitudinalMode::clear() noexcept
+{
+    state1 = 0.0f;
+    state2 = 0.0f;
+}
+
+float FeltPianoEngine::Biquad::process (float input) noexcept
+{
+    const auto output = b0 * input + state1;
+    state1 = b1 * input - a1 * output + state2;
+    state2 = b2 * input - a2 * output;
+    if (std::abs (state1) < 1.0e-20f)
+        state1 = 0.0f;
+    if (std::abs (state2) < 1.0e-20f)
+        state2 = 0.0f;
+    return output;
+}
+
+void FeltPianoEngine::Biquad::clear() noexcept
+{
+    state1 = 0.0f;
+    state2 = 0.0f;
+}
+
+void FeltPianoEngine::PianoKey::clearAudioState() noexcept
+{
+    for (auto& mode : modes)
+        mode.clear();
+    for (auto& string : strings)
+        string.clear();
+    for (auto& contact : hammerContacts)
+        contact.clear();
+    for (auto& transient : transients)
+        transient.clear();
+    for (auto& mode : longitudinalModes)
+        mode.clear();
+
+    active = false;
+    heldCount = 0;
+    keyDown = false;
+    heldBySustain = false;
+    smoothedEnergy = 0.0f;
+    previousTension = 0.0f;
+    tensionHighPass = 0.0f;
+    directRadiationState1 = 0.0f;
+    directRadiationState2 = 0.0f;
+    bodyRadiationState1 = 0.0f;
+    bodyRadiationState2 = 0.0f;
+    returnRadiationState1 = 0.0f;
+    returnRadiationState2 = 0.0f;
+    directH2Dip.clear();
+    bodyH2Dip.clear();
+    returnH2Dip.clear();
+    waveguideHammerPosition = 0.0f;
+    quietSamples = 0;
+}
+
+float FeltPianoEngine::SoundboardMode::process (float input) noexcept
+{
+    const auto output = coefficient1 * state1 + coefficient2 * state2 + inputGain * input;
+    state2 = state1;
+    state1 = std::abs (output) < 1.0e-20f ? 0.0f : output;
+    return output;
+}
+
+void FeltPianoEngine::SoundboardMode::clear() noexcept
+{
+    state1 = 0.0f;
+    state2 = 0.0f;
+}
+
+float FeltPianoEngine::SympatheticMode::process (float input,
+                                                 bool damperOpen,
+                                                 float coefficientSmoothing) noexcept
+{
+    const auto targetRadius = damperOpen ? naturalRadius : dampedRadius;
+    currentRadius += coefficientSmoothing * (targetRadius - currentRadius);
+    const auto coefficient1 = 2.0f * currentRadius * cosine;
+    const auto coefficient2 = -(currentRadius * currentRadius);
+    const auto excitation = damperOpen ? inputCoefficient * input : 0.0f;
+    const auto output = coefficient1 * state1 + coefficient2 * state2 + excitation;
+    state2 = state1;
+    state1 = std::abs (output) < 1.0e-20f ? 0.0f : output;
+    return output * outputWeight;
+}
+
+void FeltPianoEngine::SympatheticMode::clear() noexcept
+{
+    state1 = 0.0f;
+    state2 = 0.0f;
+    currentRadius = dampedRadius;
+}
+
+void FeltPianoEngine::prepare (double newSampleRate, std::uint64_t newPatchSeed) noexcept
+{
+    sampleRate = std::max (8000.0, newSampleRate);
+    patchSeed = newPatchSeed == 0 ? defaultPatchSeed : newPatchSeed;
+    radiusSmoothing = 1.0f - coefficientForTime (0.010f, sampleRate);
+    energySmoothing = 1.0f - coefficientForTime (0.020f, sampleRate);
+    panSmoothing = 1.0f - coefficientForTime (0.020f, sampleRate);
+    outputSmoothing = 1.0f - coefficientForTime (0.020f, sampleRate);
+    dcCoefficient = std::exp (-twoPi * 10.0f / static_cast<float> (sampleRate));
+    tensionDcCoefficient = std::exp (-twoPi * 32.0f
+                                     / static_cast<float> (sampleRate));
+
+    for (int index = 0; index < numberOfKeys; ++index)
+    {
+        auto& key = keys[static_cast<std::size_t> (index)];
+        initialiseKeyPersonality (key, minimumMidiNote + index);
+        configureKeyModes (key);
+        configureKeyWaveguides (key);
+        configureLongitudinalModes (key);
+    }
+
+    configureSoundboard();
+    configureSympatheticStrings();
+    updateStereoPans();
+    updateMechanicalGains();
+    for (auto& key : keys)
+    {
+        key.panLeft = key.targetPanLeft;
+        key.panRight = key.targetPanRight;
+    }
+    prepared = true;
+    reset();
+}
+
+void FeltPianoEngine::reset() noexcept
+{
+    sustainPedalDown = false;
+    ageCounter = 0;
+    dcInputLeft = 0.0f;
+    dcInputRight = 0.0f;
+    dcOutputLeft = 0.0f;
+    dcOutputRight = 0.0f;
+    outputGain = decibelsToGain (parameters.outputDb);
+    targetOutputGain = outputGain;
+    currentStereoWidth = parameters.stereoWidth;
+    soundboardReturnRegions.fill (0.0f);
+    soundboardReturnBass = 0.0f;
+    soundboardReturnTreble = 0.0f;
+
+    for (auto& key : keys)
+    {
+        key.clearAudioState();
+        key.strikeCounter = 0;
+        key.age = 0;
+        key.panLeft = key.targetPanLeft;
+        key.panRight = key.targetPanRight;
+        for (int index = 0; index < key.modeCount; ++index)
+        {
+            auto& mode = key.modes[static_cast<std::size_t> (index)];
+            mode.targetCosine = mode.settledCosine;
+            mode.cosine = mode.settledCosine;
+            mode.currentRadius = mode.naturalRadius;
+            mode.targetRadius = mode.naturalRadius;
+            mode.dampingDelaySamples = 0;
+        }
+        for (int index = 0; index < key.stringCount; ++index)
+            key.strings[static_cast<std::size_t> (index)].clear();
+    }
+
+    for (auto& mode : soundboard)
+        mode.clear();
+    for (auto& sympatheticKey : sympatheticStrings)
+        for (auto& mode : sympatheticKey.modes)
+            mode.clear();
+}
+
+void FeltPianoEngine::setParameters (const FeltPianoParameters& newParameters) noexcept
+{
+    const auto previousWidth = parameters.stereoWidth;
+    const auto previousImperfection = parameters.imperfection;
+    const auto previousMechanics = parameters.mechanics;
+    parameters.felt = clamp01 (newParameters.felt);
+    parameters.dynamics = clamp01 (newParameters.dynamics);
+    parameters.mechanics = clamp01 (newParameters.mechanics);
+    parameters.imperfection = clamp01 (newParameters.imperfection);
+    parameters.stereoWidth = clamp01 (newParameters.stereoWidth);
+    parameters.outputDb = std::clamp (newParameters.outputDb, -24.0f, 6.0f);
+    targetOutputGain = decibelsToGain (parameters.outputDb);
+
+    if (std::abs (parameters.stereoWidth - previousWidth) > 1.0e-5f
+        || std::abs (parameters.imperfection - previousImperfection) > 1.0e-5f)
+        updateStereoPans();
+
+    if (std::abs (parameters.imperfection - previousImperfection) > 1.0e-5f)
+        for (auto& key : keys)
+        {
+            applyImperfectionToKeyModes (key, ! key.active);
+            applyImperfectionToWaveguides (key, ! key.active);
+        }
+
+    if (std::abs (parameters.mechanics - previousMechanics) > 1.0e-5f
+        || std::abs (parameters.imperfection - previousImperfection) > 1.0e-5f)
+        updateMechanicalGains();
+}
+
+const FeltPianoParameters& FeltPianoEngine::getParameters() const noexcept
+{
+    return parameters;
+}
+
+void FeltPianoEngine::noteOn (int midiNote, float velocity) noexcept
+{
+    if (! prepared || midiNote < minimumMidiNote || midiNote > maximumMidiNote)
+        return;
+
+    velocity = clamp01 (velocity);
+    if (velocity <= 0.0f)
+    {
+        noteOff (midiNote);
+        return;
+    }
+
+    auto& key = keys[static_cast<std::size_t> (midiNote - minimumMidiNote)];
+    if (! key.active && getActiveKeyCount() >= maximumActiveKeys)
+        if (auto* victim = chooseKeyToSteal(); victim != nullptr)
+            victim->clearAudioState();
+
+    if (! key.active)
+    {
+        key.clearAudioState();
+        for (int index = 0; index < key.modeCount; ++index)
+        {
+            auto& mode = key.modes[static_cast<std::size_t> (index)];
+            mode.currentRadius = mode.naturalRadius;
+            mode.targetRadius = mode.naturalRadius;
+            mode.cosine = mode.settledCosine;
+            mode.targetCosine = mode.settledCosine;
+            mode.pitchRelaxScale = 1.0f;
+            mode.dampingDelaySamples = 0;
+        }
+        key.active = true;
+    }
+
+    ++key.heldCount;
+    key.keyDown = true;
+    key.heldBySustain = false;
+    key.lastVelocity = velocity;
+    key.age = ++ageCounter;
+    setNaturalDecay (key);
+    injectStrike (key, velocity);
+
+    const auto texture = std::pow (velocity, 0.55f);
+    const auto imperfection = organicAmount (parameters.imperfection);
+    const auto variation = hashToSignedFloat (key.keySeed,
+                                               static_cast<std::uint64_t> (key.strikeCounter) * 17ULL);
+    const auto delayMs = 7.5f - 4.0f * texture + variation * (0.15f + 1.2f * imperfection);
+    const auto delay = static_cast<int> (std::max (0.0f, delayMs) * 0.001f
+                                         * static_cast<float> (sampleRate));
+    launchTransient (key, TransientType::keyBed, texture, variation, delay);
+}
+
+void FeltPianoEngine::noteOff (int midiNote) noexcept
+{
+    if (! prepared || midiNote < minimumMidiNote || midiNote > maximumMidiNote)
+        return;
+
+    auto& key = keys[static_cast<std::size_t> (midiNote - minimumMidiNote)];
+    if (! key.active || key.heldCount <= 0)
+        return;
+
+    --key.heldCount;
+    if (key.heldCount > 0)
+        return;
+
+    key.keyDown = false;
+    const auto variation = hashToSignedFloat (key.keySeed,
+                                               static_cast<std::uint64_t> (key.strikeCounter) * 29ULL);
+    launchTransient (key, TransientType::keyRelease,
+                     std::pow (key.lastVelocity, 0.55f), variation, 0);
+
+    if (sustainPedalDown)
+        key.heldBySustain = true;
+    else
+        beginDamping (key, true);
+}
+
+void FeltPianoEngine::setSustainPedal (bool isDown) noexcept
+{
+    if (sustainPedalDown == isDown)
+        return;
+
+    sustainPedalDown = isDown;
+    if (! sustainPedalDown)
+    {
+        for (auto& key : keys)
+            if (key.active && ! key.keyDown && key.heldBySustain)
+                beginDamping (key, true);
+    }
+}
+
+void FeltPianoEngine::allNotesOff (bool immediate) noexcept
+{
+    for (auto& key : keys)
+    {
+        key.keyDown = false;
+        key.heldCount = 0;
+        key.heldBySustain = false;
+        if (immediate)
+            key.clearAudioState();
+        else if (key.active)
+            beginDamping (key, false);
+    }
+
+    sustainPedalDown = false;
+    if (immediate)
+    {
+        for (auto& mode : soundboard)
+            mode.clear();
+        for (auto& sympatheticKey : sympatheticStrings)
+            for (auto& mode : sympatheticKey.modes)
+                mode.clear();
+        dcInputLeft = 0.0f;
+        dcInputRight = 0.0f;
+        dcOutputLeft = 0.0f;
+        dcOutputRight = 0.0f;
+        soundboardReturnRegions.fill (0.0f);
+        soundboardReturnBass = 0.0f;
+        soundboardReturnTreble = 0.0f;
+    }
+}
+
+StereoSample FeltPianoEngine::processSample() noexcept
+{
+    if (! prepared)
+        return {};
+
+    float directLeft = 0.0f;
+    float directRight = 0.0f;
+    std::array<float, bridgeRegionCount> bridgeInputs {};
+    float legacyBridgeBass = 0.0f;
+    float legacyBridgeTreble = 0.0f;
+    const auto quietThresholdSamples = static_cast<int> (0.08 * sampleRate);
+    for (auto& key : keys)
+    {
+        if (! key.active)
+            continue;
+
+        float contactBody = 0.0f;
+        float contactLevel = 0.0f;
+        const auto returnWeights = bridgeRegionWeights (key.bridgePosition);
+        auto returnedBoardVelocity
+            = (1.0f - key.bridgePosition) * soundboardReturnBass
+              + key.bridgePosition * soundboardReturnTreble;
+        for (int region = 0; region < bridgeRegionCount; ++region)
+            returnedBoardVelocity
+                += returnWeights[static_cast<std::size_t> (region)]
+                   * soundboardReturnRegions[static_cast<std::size_t> (region)];
+        key.returnRadiationState1 += key.radiationCoefficient
+                                     * (returnedBoardVelocity
+                                        - key.returnRadiationState1);
+        key.returnRadiationState2 += key.radiationCoefficient
+                                     * (key.returnRadiationState1
+                                        - key.returnRadiationState2);
+        const auto returnedRadiation
+            = key.radiationNormalisation
+              * (0.60f * key.returnRadiationState1
+                 + 0.40f * key.returnRadiationState2);
+        const auto filteredBoardVelocity = key.returnH2Dip.process (
+            returnedRadiation);
+        std::array<float, maximumPrimaryStrings> stringExcitations {};
+        for (auto& contact : key.hammerContacts)
+        {
+            if (! contact.active)
+                continue;
+
+            contactLevel += contact.approximateLevel();
+            const auto force = contact.processForce (key.waveguideHammerPosition);
+            contactBody += force * contact.bodyGain;
+            for (int stringIndex = 0; stringIndex < key.stringCount; ++stringIndex)
+                stringExcitations[static_cast<std::size_t> (stringIndex)]
+                    += contact.processStringExcitation (stringIndex, force);
+        }
+
+        float tonal = 0.0f;
+        float bridgeTonal = 0.0f;
+        float transverseTension = 0.0f;
+        float incomingMean = 0.0f;
+        float incomingWeight = 0.0f;
+        for (int stringIndex = 0; stringIndex < key.stringCount; ++stringIndex)
+        {
+            auto& string = key.strings[static_cast<std::size_t> (stringIndex)];
+            const auto incoming = string.readIncoming();
+            const auto weight = std::max (0.05f, std::abs (string.stringWeight));
+            incomingMean += weight * incoming;
+            incomingWeight += weight;
+        }
+        incomingMean /= std::max (incomingWeight, 1.0e-6f);
+
+        // The bridge mixing matrix preserves the common mode and contracts only
+        // the differential modes. Together with unit-magnitude delay/allpass
+        // propagation and a sub-unity loss filter, the unison loop is passive.
+        // This mixer runs every sample, so even apparently tiny coefficients
+        // can erase the differential unison modes within a second.  Preserve
+        // those slowly beating modes and let the reciprocal bridge exchange
+        // most of the audible energy between strings.
+        const auto coupling = 2.0e-6f
+                              + 6.0e-6f * organicAmount (parameters.imperfection);
+        float hammerObservation = 0.0f;
+        float hammerObservationWeight = 0.0f;
+        for (int stringIndex = 0; stringIndex < key.stringCount; ++stringIndex)
+        {
+            auto& string = key.strings[static_cast<std::size_t> (stringIndex)];
+            if (string.dampingDelaySamples > 0
+                && --string.dampingDelaySamples == 0)
+            {
+                string.targetLoopGain = string.dampedLoopGain;
+                string.targetLossPole = string.dampedLossPole;
+            }
+            string.currentLoopGain += radiusSmoothing
+                                      * (string.targetLoopGain
+                                         - string.currentLoopGain);
+            string.currentLossPole += radiusSmoothing
+                                      * (string.targetLossPole
+                                         - string.currentLossPole);
+            const auto coupled = string.incoming
+                                 + coupling * (incomingMean - string.incoming);
+            string.lossState = (1.0f - string.currentLossPole) * coupled
+                               + string.currentLossPole * string.lossState;
+            constexpr float bridgeMobility = 0.0005f;
+            const auto returnedWave = bridgeMobility * string.bridgeWeight
+                                      * filteredBoardVelocity;
+            const auto reflected = std::clamp (
+                -string.currentLoopGain * string.lossState
+                    + stringExcitations[static_cast<std::size_t> (stringIndex)]
+                    + returnedWave,
+                -2.0f, 2.0f);
+            string.writeReflected (reflected);
+
+            const auto bridgeForce = string.incoming - reflected;
+            constexpr float waveguideRadiationScale = 300.0f;
+            tonal += waveguideRadiationScale * bridgeForce * string.stringWeight;
+            bridgeTonal += waveguideRadiationScale * bridgeForce * string.bridgeWeight;
+            const auto observationWeight = std::max (0.05f,
+                                                      std::abs (string.stringWeight));
+            hammerObservation += observationWeight
+                                 * (0.65f * string.incoming - 0.35f * reflected);
+            hammerObservationWeight += observationWeight;
+            const auto transverseVelocity = string.incoming
+                                            - string.previousIncoming;
+            transverseTension += 25.0f * transverseVelocity * transverseVelocity;
+            string.previousIncoming = string.incoming;
+        }
+        key.waveguideHammerPosition = std::clamp (
+            hammerObservation / std::max (hammerObservationWeight, 1.0e-6f),
+            -0.50f, 0.50f);
+
+        // A bridge radiates through a broad, lossy impedance rather than as a
+        // spectrally flat pickup.  Blending one- and two-pole paths preserves
+        // acoustic upper partials while avoiding the hollow H2 emphasis of a
+        // bare delay loop.  Normalisation holds the fundamental level steady.
+        key.directRadiationState1 += key.radiationCoefficient
+                                     * (tonal - key.directRadiationState1);
+        key.directRadiationState2 += key.radiationCoefficient
+                                     * (key.directRadiationState1
+                                        - key.directRadiationState2);
+        tonal = key.radiationNormalisation
+                * (0.60f * key.directRadiationState1
+                   + 0.40f * key.directRadiationState2);
+        key.bodyRadiationState1 += key.radiationCoefficient
+                                   * (bridgeTonal - key.bodyRadiationState1);
+        key.bodyRadiationState2 += key.radiationCoefficient
+                                   * (key.bodyRadiationState1
+                                      - key.bodyRadiationState2);
+        bridgeTonal = key.radiationNormalisation
+                      * (0.60f * key.bodyRadiationState1
+                         + 0.40f * key.bodyRadiationState2);
+        tonal = key.directH2Dip.process (tonal);
+        bridgeTonal = key.bodyH2Dip.process (bridgeTonal);
+
+        const auto tensionHighPass = transverseTension - key.previousTension
+                                     + tensionDcCoefficient * key.tensionHighPass;
+        key.previousTension = transverseTension;
+        key.tensionHighPass = tensionHighPass;
+        const auto boundedTension = std::clamp (tensionHighPass, -0.20f, 0.20f);
+        float longitudinal = 0.25f * key.longitudinalAmount * boundedTension;
+        for (auto& mode : key.longitudinalModes)
+            longitudinal += mode.process (boundedTension);
+
+        float mechanical = 0.0f;
+        float transientLevel = 0.0f;
+        for (auto& transient : key.transients)
+        {
+            const auto transientSample = transient.process();
+            mechanical += transientSample * key.mechanicalOutputGain;
+            transientLevel += transient.approximateLevel();
+        }
+
+        const auto upperStrike = std::clamp (
+            static_cast<float> (key.midiNote - 72) / 24.0f, 0.0f, 1.0f);
+        const auto mechanicalRegisterGain = 1.0f
+                                            + 5.0f * upperStrike * upperStrike;
+        const auto keyOutput = key.bridgeForceScale
+                               * (tonal
+                                  + 8.0f * mechanicalRegisterGain * mechanical);
+        key.panLeft += panSmoothing * (key.targetPanLeft - key.panLeft);
+        key.panRight += panSmoothing * (key.targetPanRight - key.panRight);
+        directLeft += keyOutput * key.panLeft;
+        directRight += keyOutput * key.panRight;
+        const auto bridgeSignal = key.bridgeForceScale
+                                  * (0.88f * bridgeTonal
+                                     + 2.50f * mechanicalRegisterGain * mechanical
+                                     + (0.10f
+                                        + 0.25f * upperStrike * upperStrike)
+                                           * contactBody
+                                     + longitudinal)
+                                  * 0.5f * (key.panLeft + key.panRight);
+        const auto regionalWeights = bridgeRegionWeights (key.bridgePosition);
+        for (int region = 0; region < bridgeRegionCount; ++region)
+            bridgeInputs[static_cast<std::size_t> (region)]
+                += bridgeSignal * regionalWeights[static_cast<std::size_t> (region)];
+        legacyBridgeBass += bridgeSignal * (1.0f - key.bridgePosition);
+        legacyBridgeTreble += bridgeSignal * key.bridgePosition;
+
+        const auto instantaneousEnergy = tonal * tonal + mechanical * mechanical
+                                         + longitudinal * longitudinal
+                                         + contactBody * contactBody;
+        key.smoothedEnergy += energySmoothing * (instantaneousEnergy - key.smoothedEnergy);
+
+        if (! key.keyDown && ! key.heldBySustain
+            && key.smoothedEnergy < 1.0e-10f
+            && transientLevel + contactLevel < 1.0e-5f)
+        {
+            if (++key.quietSamples >= quietThresholdSamples)
+                key.clearAudioState();
+        }
+        else
+        {
+            key.quietSamples = 0;
+        }
+    }
+
+    // Secondary string banks receive the main-string bridge force but never
+    // feed their own output back into their input. This one-way coupling is
+    // structurally stable while still allowing held keys and a raised damper
+    // pedal to build harmonically selective sympathetic energy over time.
+    std::array<float, bridgeRegionCount> sympatheticInputs {};
+    float sympatheticLegacyBass = 0.0f;
+    float sympatheticLegacyTreble = 0.0f;
+    for (int keyIndex = 0; keyIndex < numberOfKeys; ++keyIndex)
+    {
+        auto& sympatheticKey = sympatheticStrings[static_cast<std::size_t> (keyIndex)];
+        const auto position = sympatheticKey.bridgePosition;
+        const auto damperOpen = sustainPedalDown
+                                || keys[static_cast<std::size_t> (keyIndex)].keyDown
+                                || minimumMidiNote + keyIndex >= 89;
+        const auto regionalWeights = bridgeRegionWeights (position);
+        float regionalInput = 0.0f;
+        for (int region = 0; region < bridgeRegionCount; ++region)
+            regionalInput += bridgeInputs[static_cast<std::size_t> (region)]
+                             * regionalWeights[static_cast<std::size_t> (region)];
+        float sympatheticOutput = 0.0f;
+        for (auto& mode : sympatheticKey.modes)
+            sympatheticOutput += mode.process (regionalInput, damperOpen, radiusSmoothing);
+
+        for (int region = 0; region < bridgeRegionCount; ++region)
+            sympatheticInputs[static_cast<std::size_t> (region)]
+                += sympatheticOutput
+                   * regionalWeights[static_cast<std::size_t> (region)];
+        sympatheticLegacyBass += sympatheticOutput * (1.0f - position);
+        sympatheticLegacyTreble += sympatheticOutput * position;
+    }
+
+    constexpr float sympatheticRadiationGain = 1.15f;
+    for (int region = 0; region < bridgeRegionCount; ++region)
+        bridgeInputs[static_cast<std::size_t> (region)]
+            += sympatheticRadiationGain
+               * sympatheticInputs[static_cast<std::size_t> (region)];
+    legacyBridgeBass += sympatheticRadiationGain * sympatheticLegacyBass;
+    legacyBridgeTreble += sympatheticRadiationGain * sympatheticLegacyTreble;
+
+    float bodyLeft = 0.0f;
+    float bodyRight = 0.0f;
+    std::array<float, bridgeRegionCount> nextSoundboardReturnRegions {};
+    float nextSoundboardReturnBass = 0.0f;
+    float nextSoundboardReturnTreble = 0.0f;
+    for (auto& mode : soundboard)
+    {
+        float regionalModeInput = 0.0f;
+        for (int region = 0; region < bridgeRegionCount; ++region)
+            regionalModeInput
+                += mode.regionCoupling[static_cast<std::size_t> (region)]
+                   * bridgeInputs[static_cast<std::size_t> (region)];
+        const auto legacyModeInput = mode.legacyBassCoupling * legacyBridgeBass
+                                     + mode.legacyTrebleCoupling
+                                           * legacyBridgeTreble;
+        const auto modeInput = 0.88f * legacyModeInput + 0.12f * regionalModeInput;
+        const auto previousDisplacement = mode.state1;
+        const auto displacement = mode.process (modeInput);
+        const auto modalVelocity = (displacement - previousDisplacement)
+                                   * mode.velocityNormalisation;
+        bodyLeft += modalVelocity * mode.leftGain;
+        bodyRight += modalVelocity * mode.rightGain;
+
+        const auto feedbackVelocity = modalVelocity * mode.feedbackParticipation;
+        nextSoundboardReturnBass
+            += 0.88f * mode.legacyBassCoupling * feedbackVelocity;
+        nextSoundboardReturnTreble
+            += 0.88f * mode.legacyTrebleCoupling * feedbackVelocity;
+        for (int region = 0; region < bridgeRegionCount; ++region)
+            nextSoundboardReturnRegions[static_cast<std::size_t> (region)]
+                += 0.12f
+                   * mode.regionCoupling[static_cast<std::size_t> (region)]
+                   * feedbackVelocity;
+    }
+    soundboardReturnRegions = nextSoundboardReturnRegions;
+    soundboardReturnBass = nextSoundboardReturnBass;
+    soundboardReturnTreble = nextSoundboardReturnTreble;
+
+    currentStereoWidth += panSmoothing * (parameters.stereoWidth - currentStereoWidth);
+    const auto bodyMid = 0.5f * (bodyLeft + bodyRight);
+    const auto bodySide = 0.5f * (bodyLeft - bodyRight)
+                          * (0.23f * currentStereoWidth);
+    bodyLeft = bodyMid + bodySide;
+    bodyRight = bodyMid - bodySide;
+
+    constexpr float instrumentRadiationGain = 38.0f;
+    const auto directMid = 0.5f * (directLeft + directRight);
+    const auto directSide = 0.5f * (directLeft - directRight);
+    const auto radiatedMid = 0.060f * directMid + 2.50f * bodyMid;
+    const auto radiatedSide = 0.10f * directSide + 2.50f * bodySide;
+    auto left = (radiatedMid + radiatedSide) * instrumentRadiationGain;
+    auto right = (radiatedMid - radiatedSide) * instrumentRadiationGain;
+
+    const auto filteredLeft = left - dcInputLeft + dcCoefficient * dcOutputLeft;
+    const auto filteredRight = right - dcInputRight + dcCoefficient * dcOutputRight;
+    dcInputLeft = left;
+    dcInputRight = right;
+    dcOutputLeft = filteredLeft;
+    dcOutputRight = filteredRight;
+
+    outputGain += outputSmoothing * (targetOutputGain - outputGain);
+    left = safetyLimit (filteredLeft * outputGain);
+    right = safetyLimit (filteredRight * outputGain);
+
+    if (! std::isfinite (left) || ! std::isfinite (right))
+    {
+        reset();
+        return {};
+    }
+
+    return { left, right };
+}
+
+int FeltPianoEngine::getActiveKeyCount() const noexcept
+{
+    return static_cast<int> (std::count_if (keys.begin(), keys.end(), [] (const auto& key)
+    {
+        return key.active;
+    }));
+}
+
+bool FeltPianoEngine::isPrepared() const noexcept
+{
+    return prepared;
+}
+
+void FeltPianoEngine::initialiseKeyPersonality (PianoKey& key, int midiNote) noexcept
+{
+    key.midiNote = midiNote;
+    key.keySeed = hashValues (patchSeed, static_cast<std::uint64_t> (midiNote));
+    key.pitchPersonality = hashToSignedFloat (key.keySeed, 1);
+    key.decayPersonality = hashToSignedFloat (key.keySeed, 2);
+    key.inharmonicityPersonality = hashToSignedFloat (key.keySeed, 3);
+    key.hammerPersonality = hashToSignedFloat (key.keySeed, 4);
+    key.panPersonality = hashToSignedFloat (key.keySeed, 5);
+    key.mechanicsPersonality = hashToSignedFloat (key.keySeed, 6) * 2.7f;
+    key.bridgePosition = static_cast<float> (midiNote - minimumMidiNote)
+                         / static_cast<float> (maximumMidiNote - minimumMidiNote);
+    key.bridgeForceScale = std::pow (
+        midiNoteToFrequency (midiNote) / midiNoteToFrequency (minimumMidiNote),
+        -0.70f);
+
+    for (std::size_t index = 0; index < key.spectralAnchors.size(); ++index)
+        key.spectralAnchors[index] = hashToSignedFloat (key.keySeed, 20 + index);
+}
+
+void FeltPianoEngine::configureKeyModes (PianoKey& key) noexcept
+{
+    const auto distance = static_cast<float> (key.midiNote - 60);
+    const auto rangePosition = static_cast<float> (key.midiNote - minimumMidiNote)
+                               / static_cast<float> (maximumMidiNote - minimumMidiNote);
+    const auto pitchRelaxSeconds = 0.09f
+                                   + 0.22f * std::pow (1.0f - rangePosition, 1.4f);
+    key.pitchRelaxSmoothing = 1.0f
+                              - coefficientForTime (pitchRelaxSeconds, sampleRate);
+    const auto baseInharmonicity = 0.000065f + 0.00000014f * distance * distance;
+    const auto nominalFundamental = midiNoteToFrequency (key.midiNote);
+    const auto subtleFundamental = nominalFundamental
+                                   * std::pow (2.0f,
+                                               key.pitchPersonality * 0.15f / 1200.0f);
+    const auto extremeFundamental = nominalFundamental
+                                    * std::pow (2.0f,
+                                                key.pitchPersonality * 7.15f / 1200.0f);
+    const auto subtleInharmonicity = baseInharmonicity;
+    const auto extremeInharmonicity = baseInharmonicity
+                                      * std::exp (key.inharmonicityPersonality * 0.35f);
+    const auto subtleDecayScale = 1.0f;
+    const auto extremeDecayScale = std::exp (key.decayPersonality * 0.35f);
+    const auto upperRegister = std::clamp (
+        static_cast<float> (key.midiNote - 78) / 18.0f,
+        0.0f, 1.0f);
+    const auto upperNaturalDecayScale = 1.0f
+                                        + 0.42f * std::pow (upperRegister, 1.5f);
+    const auto maximumFrequency = 0.45f * static_cast<float> (sampleRate);
+    int modeIndex = 0;
+
+    for (int partial = 1; partial <= maximumPrimaryModes && modeIndex < maximumModes; ++partial)
+    {
+        const auto partialFloat = static_cast<float> (partial);
+        const auto subtleNominalFrequency = subtleFundamental * partialFloat
+                                            * std::sqrt (1.0f + subtleInharmonicity
+                                                                 * partialFloat * partialFloat);
+        const auto extremeNominalFrequency = extremeFundamental * partialFloat
+                                             * std::sqrt (1.0f + extremeInharmonicity
+                                                                  * partialFloat * partialFloat);
+        if (std::max (subtleNominalFrequency, extremeNominalFrequency) >= maximumFrequency)
+            break;
+
+        const auto stringCount = partial <= 10 ? (key.midiNote < 43 ? 2 : 3) : 1;
+        // Real unisons retain slightly different speaking lengths, so their
+        // partial families separate together instead of receiving unrelated
+        // fixed-Hz offsets.  The beat rate grows gently up the scale while
+        // remaining slow enough in the bichord bass to read as one pitch.
+        const auto registerSplitScale = std::clamp (
+            std::pow (nominalFundamental / 261.6256f, 0.35f), 0.45f, 2.30f);
+        const auto splitBase = 0.65f * registerSplitScale * partialFloat;
+        const auto subtleSplit = std::min (8.0f, splitBase * 0.72f);
+        const auto extremeSplit = std::min (18.0f, splitBase * 2.8f);
+
+        for (int stringIndex = 0;
+             stringIndex < stringCount && modeIndex < maximumModes;
+             ++stringIndex)
+        {
+            float offsetScale = 0.0f;
+            float stringWeight = 1.0f;
+            float subtleStringDecayScale = 1.0f;
+            float extremeStringDecayScale = 1.0f;
+            float dampedStringScale = 1.0f;
+            float bridgeProjection = 1.0f;
+            if (stringCount == 2)
+            {
+                // The two resonators are the diagonalised prompt and aftersound
+                // modes of the coupled string pair, rather than two identical
+                // oscillators with a fixed detune.
+                offsetScale = stringIndex == 0 ? 0.0f : 1.0f;
+                stringWeight = stringIndex == 0 ? 1.0f : 0.36f;
+                subtleStringDecayScale = stringIndex == 0 ? 0.98f : 1.03f;
+                extremeStringDecayScale = stringIndex == 0 ? 0.96f : 1.06f;
+                dampedStringScale = stringIndex == 0 ? 0.84f : 1.22f;
+                bridgeProjection = stringIndex == 0 ? 1.0f : 0.62f;
+            }
+            else if (stringCount == 3)
+            {
+                constexpr std::array<float, 3> offsets { -1.0f, 0.0f, 0.82f };
+                constexpr std::array<float, 3> weights { 0.30f, 1.0f, 0.18f };
+                constexpr std::array<float, 3> subtleDecayScales { 1.03f, 0.98f, 1.0f };
+                constexpr std::array<float, 3> extremeDecayScales { 1.06f, 0.96f, 1.02f };
+                constexpr std::array<float, 3> dampedScales { 0.78f, 1.0f, 1.28f };
+                constexpr std::array<float, 3> bridgeProjections { 0.65f, 1.0f, -0.38f };
+                offsetScale = offsets[static_cast<std::size_t> (stringIndex)];
+                stringWeight = weights[static_cast<std::size_t> (stringIndex)];
+                subtleStringDecayScale
+                    = subtleDecayScales[static_cast<std::size_t> (stringIndex)];
+                extremeStringDecayScale
+                    = extremeDecayScales[static_cast<std::size_t> (stringIndex)];
+                dampedStringScale = dampedScales[static_cast<std::size_t> (stringIndex)];
+                bridgeProjection
+                    = bridgeProjections[static_cast<std::size_t> (stringIndex)];
+            }
+
+            const auto isWoodAftersound = stringCount == 3 && stringIndex == 0
+                                          && (partial == 2 || partial == 3);
+            if (isWoodAftersound)
+            {
+                // A nearly coincident weak companion supplies double decay without
+                // the deep periodic notches of another exposed detuned sine.
+                offsetScale = partial == 2 ? -0.12f : 0.0f;
+                stringWeight = partial == 2 ? 0.045f : 0.16f;
+            }
+
+            auto& mode = key.modes[static_cast<std::size_t> (modeIndex++)];
+            mode.subtleFrequency = subtleNominalFrequency + offsetScale * subtleSplit;
+            mode.extremeFrequency = extremeNominalFrequency + offsetScale * extremeSplit;
+            const auto subtleOmega = twoPi * mode.subtleFrequency
+                                     / static_cast<float> (sampleRate);
+            const auto extremeOmega = twoPi * mode.extremeFrequency
+                                      / static_cast<float> (sampleRate);
+            mode.subtleCosine = std::cos (subtleOmega);
+            mode.extremeCosine = std::cos (extremeOmega);
+            mode.subtleSine = std::sin (subtleOmega);
+            mode.extremeSine = std::sin (extremeOmega);
+
+            const auto decayIrregularity = hashToSignedFloat (
+                key.keySeed,
+                500ULL + static_cast<std::uint64_t> (partial * 5 + stringIndex));
+            const auto subtleModalDecay = std::exp (0.055f * decayIrregularity);
+            const auto extremeModalDecay = std::exp (0.18f * decayIrregularity);
+            auto subtleNaturalT60 = (0.18f + 5.2f
+                                     / (1.0f + std::pow (mode.subtleFrequency / 430.0f,
+                                                          1.55f)))
+                                     * subtleDecayScale * subtleStringDecayScale
+                                     * subtleModalDecay * upperNaturalDecayScale;
+            auto extremeNaturalT60 = (0.18f + 5.2f
+                                      / (1.0f + std::pow (mode.extremeFrequency / 430.0f,
+                                                           1.55f)))
+                                      * extremeDecayScale * extremeStringDecayScale
+                                      * extremeModalDecay * upperNaturalDecayScale;
+            if (isWoodAftersound)
+            {
+                const auto registerTail = std::clamp (
+                    4.6f * std::pow (261.6256f / nominalFundamental, 0.28f),
+                    2.6f, 6.2f);
+                const auto tailFloor = partial == 2
+                                           ? std::min (6.5f, 1.12f * registerTail)
+                                           : 0.95f * registerTail;
+                subtleNaturalT60 = std::max (subtleNaturalT60, tailFloor);
+                extremeNaturalT60 = std::max (extremeNaturalT60, tailFloor);
+            }
+            const auto damperIrregularity = hashToSignedFloat (
+                key.keySeed,
+                650ULL + static_cast<std::uint64_t> (partial * 5 + stringIndex));
+            const auto subtleDampedT60 = std::clamp (
+                (0.045f + 0.22f
+                              / (1.0f + std::pow (mode.subtleFrequency / 240.0f,
+                                                  0.9f)))
+                    * dampedStringScale * std::exp (0.04f * damperIrregularity),
+                0.035f, 0.36f);
+            const auto extremeDampedT60 = std::clamp (
+                (0.045f + 0.22f
+                              / (1.0f + std::pow (mode.extremeFrequency / 240.0f,
+                                                  0.9f)))
+                    * dampedStringScale * std::exp (0.12f * damperIrregularity),
+                0.035f, 0.36f);
+            mode.subtleNaturalRadius = radiusForT60 (subtleNaturalT60, sampleRate);
+            mode.extremeNaturalRadius = radiusForT60 (extremeNaturalT60, sampleRate);
+            mode.subtleDampedRadius = radiusForT60 (subtleDampedT60, sampleRate);
+            mode.extremeDampedRadius = radiusForT60 (extremeDampedT60, sampleRate);
+            mode.stringWeight = stringWeight;
+            auto bridgePolarity = partial % 2 == 0 ? -1.0f : 1.0f;
+            const auto bridgeImpedance = 1.0f
+                                         / std::sqrt (
+                                               1.0f
+                                               + std::pow (mode.subtleFrequency / 6500.0f,
+                                                           2.0f));
+            mode.bridgeWeight = bridgePolarity * std::pow (partialFloat, 0.68f)
+                                * bridgeImpedance * bridgeProjection;
+            const auto couplingVariation = hashToSignedFloat (
+                key.keySeed,
+                780ULL + static_cast<std::uint64_t> (partial * 5 + stringIndex));
+            mode.unisonCouplingRate = stringCount > 1
+                                          ? 2.5e-5f
+                                                * std::exp (0.30f * couplingVariation)
+                                          : 0.0f;
+            mode.partial = partial;
+            mode.stringIndex = stringIndex;
+            mode.stringCount = stringCount;
+            mode.contactDelaySamples = static_cast<int> (std::lround (
+                0.000025 * static_cast<double> (stringIndex) * sampleRate));
+            mode.damperOrder = stringCount > 1
+                                   ? (stringIndex + static_cast<int> (key.keySeed
+                                                                      % static_cast<std::uint64_t> (
+                                                                          stringCount)))
+                                         % stringCount
+                                   : 0;
+            mode.clear();
+        }
+    }
+
+    key.modeCount = modeIndex;
+    for (int index = modeIndex; index < maximumModes; ++index)
+        key.modes[static_cast<std::size_t> (index)].clear();
+
+    applyImperfectionToKeyModes (key, true);
+}
+
+void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
+{
+    if (key.modeCount <= 0)
+    {
+        key.stringCount = 0;
+        return;
+    }
+
+    key.stringCount = std::clamp (key.modes.front().stringCount,
+                                  1, maximumPrimaryStrings);
+    const auto sampleRateFloat = static_cast<float> (sampleRate);
+    const auto findMode = [&key] (int partial, int stringIndex) noexcept -> const Mode*
+    {
+        for (int index = 0; index < key.modeCount; ++index)
+        {
+            const auto& mode = key.modes[static_cast<std::size_t> (index)];
+            if (mode.partial == partial && mode.stringIndex == stringIndex)
+                return &mode;
+        }
+        return nullptr;
+    };
+
+    for (int stringIndex = 0; stringIndex < key.stringCount; ++stringIndex)
+    {
+        const auto* fundamental = findMode (1, stringIndex);
+        if (fundamental == nullptr)
+            continue;
+
+        auto& string = key.strings[static_cast<std::size_t> (stringIndex)];
+        string.subtleFrequency = fundamental->subtleFrequency;
+        string.extremeFrequency = fundamental->extremeFrequency;
+        string.frequency = fundamental->frequency;
+        string.stringWeight = fundamental->stringWeight;
+        string.bridgeWeight = fundamental->bridgeWeight;
+        string.damperOrder = fundamental->damperOrder;
+
+        std::array<const Mode*, 8> targetModes {};
+        int targetModeCount = 0;
+        for (int partial = 1; partial <= static_cast<int> (targetModes.size()); ++partial)
+        {
+            if (const auto* mode = findMode (partial, stringIndex); mode != nullptr)
+                targetModes[static_cast<std::size_t> (targetModeCount++)] = mode;
+        }
+
+        const auto* upperMode = targetModes[static_cast<std::size_t> (
+            std::max (0, targetModeCount - 1))];
+        const auto deriveLoss = [&] (bool damped) noexcept
+        {
+            const auto radius1 = damped ? fundamental->dampedRadius
+                                        : fundamental->naturalRadius;
+            const auto radiusUpper = damped ? upperMode->dampedRadius
+                                            : upperMode->naturalRadius;
+            const auto roundTripSamples = sampleRateFloat
+                                          / std::max (20.0f, string.frequency);
+            const auto target1 = std::clamp (
+                std::pow (radius1, roundTripSamples), 1.0e-5f, 0.99998f);
+            const auto targetUpper = std::clamp (
+                std::pow (radiusUpper, roundTripSamples), 1.0e-5f, 0.99998f);
+            const auto omega1 = twoPi * string.frequency / sampleRateFloat;
+            const auto omegaUpper = twoPi * upperMode->frequency / sampleRateFloat;
+            auto bestGain = target1;
+            auto bestPole = 0.0f;
+            auto bestError = std::numeric_limits<float>::max();
+            for (int step = 0; step <= 98; ++step)
+            {
+                const auto pole = 0.01f * static_cast<float> (step);
+                const auto magnitude1 = onePoleMagnitude (pole, omega1);
+                const auto gain = std::clamp (target1 / std::max (magnitude1, 1.0e-6f),
+                                              1.0e-5f, 0.99998f);
+                const auto fitted1 = gain * magnitude1;
+                const auto fittedUpper = gain * onePoleMagnitude (pole, omegaUpper);
+                const auto error1 = std::log (std::max (fitted1, 1.0e-8f) / target1);
+                const auto errorUpper = std::log (
+                    std::max (fittedUpper, 1.0e-8f) / targetUpper);
+                const auto error = 4.0f * error1 * error1
+                                   + errorUpper * errorUpper;
+                if (error < bestError)
+                {
+                    bestError = error;
+                    bestGain = gain;
+                    bestPole = pole;
+                }
+            }
+            return std::array<float, 2> { bestGain, bestPole };
+        };
+
+        const auto naturalLoss = deriveLoss (false);
+        const auto dampedLoss = deriveLoss (true);
+        string.naturalLoopGain = naturalLoss[0];
+        string.naturalLossPole = naturalLoss[1];
+        string.dampedLoopGain = dampedLoss[0];
+        string.dampedLossPole = dampedLoss[1];
+
+        const auto period = sampleRateFloat / std::max (20.0f, string.frequency);
+        const auto maximumIntegerDelay = std::clamp (
+            static_cast<int> (std::floor (period)),
+            2, maximumWaveguideDelaySamples - 1);
+        const auto sectionCount = period >= 10.0f && targetModeCount >= 3
+                                      ? waveguideDispersionSectionCount
+                                      : (period >= 6.0f && targetModeCount >= 3 ? 1 : 0);
+        auto bestDelay = maximumIntegerDelay;
+        auto bestTuning = 0.0f;
+        auto bestDispersion = 0.0f;
+        auto bestScore = std::numeric_limits<float>::max();
+        const auto minimumIntegerDelay = std::max (2, maximumIntegerDelay - 48);
+        const auto dispersionSteps = sectionCount == 0 ? 1 : 11;
+        for (int dispersionStep = 0; dispersionStep < dispersionSteps; ++dispersionStep)
+        {
+            const auto dispersionCoefficient = sectionCount == 0
+                                                   ? 0.0f
+                                                   : -0.80f
+                                                         + 0.10f
+                                                               * static_cast<float> (
+                                                                   dispersionStep);
+            for (int delay = minimumIntegerDelay; delay <= maximumIntegerDelay; ++delay)
+            {
+                const auto fundamentalOmega = twoPi * fundamental->frequency
+                                              / sampleRateFloat;
+                auto tuningLower = -0.95f;
+                auto tuningUpper = 0.95f;
+                for (int iteration = 0; iteration < 18; ++iteration)
+                {
+                    const auto tuningMiddle = 0.5f * (tuningLower + tuningUpper);
+                    const auto fundamentalPhase
+                        = -static_cast<float> (delay) * fundamentalOmega
+                          + allpassPhase (tuningMiddle, fundamentalOmega)
+                          + static_cast<float> (sectionCount)
+                                * allpassPhase (dispersionCoefficient,
+                                                fundamentalOmega)
+                          + onePolePhase (string.naturalLossPole,
+                                          fundamentalOmega);
+                    if (fundamentalPhase + twoPi < 0.0f)
+                        tuningLower = tuningMiddle;
+                    else
+                        tuningUpper = tuningMiddle;
+                }
+                const auto tuningCoefficient = 0.5f * (tuningLower + tuningUpper);
+                auto score = 0.0f;
+                for (int targetIndex = 0; targetIndex < targetModeCount; ++targetIndex)
+                {
+                    const auto& mode = *targetModes[static_cast<std::size_t> (
+                        targetIndex)];
+                    const auto omega = twoPi * mode.frequency / sampleRateFloat;
+                    const auto phase = -static_cast<float> (delay) * omega
+                                       + allpassPhase (tuningCoefficient, omega)
+                                       + static_cast<float> (sectionCount)
+                                             * allpassPhase (dispersionCoefficient, omega)
+                                       + onePolePhase (string.naturalLossPole, omega);
+                    const auto phaseError = phase
+                                            + twoPi
+                                                  * static_cast<float> (mode.partial);
+                    const auto normalised = phaseError
+                                            / (twoPi
+                                               * static_cast<float> (mode.partial));
+                    const auto weight = mode.partial == 1
+                                            ? 40.0f
+                                            : 1.0f
+                                                  / static_cast<float> (mode.partial);
+                    score += weight * normalised * normalised;
+                }
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    bestDelay = delay;
+                    bestTuning = tuningCoefficient;
+                    bestDispersion = dispersionCoefficient;
+                }
+            }
+        }
+
+        string.delaySamples = bestDelay;
+        string.tuning.coefficient = std::clamp (bestTuning, -0.95f, 0.95f);
+        string.dispersionSectionCount = sectionCount;
+        for (int section = 0; section < waveguideDispersionSectionCount; ++section)
+            string.dispersion[static_cast<std::size_t> (section)].coefficient
+                = section < sectionCount
+                      ? std::clamp (bestDispersion, -0.90f, 0.90f)
+                      : 0.0f;
+        string.clear();
+    }
+
+    for (int stringIndex = key.stringCount;
+         stringIndex < maximumPrimaryStrings; ++stringIndex)
+        key.strings[static_cast<std::size_t> (stringIndex)].clear();
+
+    const auto upperRegister = std::clamp (
+        static_cast<float> (key.midiNote - 72) / 24.0f, 0.0f, 1.0f);
+    const auto cutoffRatio = 1.10f + 0.90f * upperRegister * upperRegister;
+    const auto radiationCutoff = std::min (
+        0.40f * sampleRateFloat,
+        key.strings.front().frequency * cutoffRatio);
+    const auto radiationPole = std::exp (
+        -twoPi * radiationCutoff / sampleRateFloat);
+    key.radiationCoefficient = std::clamp (1.0f - radiationPole,
+                                           0.0005f, 1.0f);
+    const auto fundamentalOmega = twoPi * key.strings.front().frequency
+                                  / sampleRateFloat;
+    const auto fundamentalMagnitude = onePoleMagnitude (radiationPole,
+                                                         fundamentalOmega);
+    key.radiationNormalisation = std::clamp (
+        1.0f / std::max (0.05f,
+                         0.60f * fundamentalMagnitude
+                             + 0.40f * fundamentalMagnitude
+                                   * fundamentalMagnitude),
+        1.0f, 8.0f);
+
+    const auto dipFadePosition = std::clamp (
+        static_cast<float> (key.midiNote - 72) / 18.0f, 0.0f, 1.0f);
+    const auto dipFade = dipFadePosition * dipFadePosition
+                         * (3.0f - 2.0f * dipFadePosition);
+    const auto dipDb = -4.0f * (1.0f - dipFade);
+    const auto dipA = std::pow (10.0f, dipDb / 40.0f);
+    const auto dipOmega = twoPi
+                          * std::min (0.40f * sampleRateFloat,
+                                      2.05f * key.strings.front().frequency)
+                          / sampleRateFloat;
+    const auto dipAlpha = std::sin (dipOmega) / (2.0f * 1.8f);
+    const auto dipA0 = 1.0f + dipAlpha / dipA;
+    Biquad dip;
+    dip.b0 = (1.0f + dipAlpha * dipA) / dipA0;
+    dip.b1 = (-2.0f * std::cos (dipOmega)) / dipA0;
+    dip.b2 = (1.0f - dipAlpha * dipA) / dipA0;
+    dip.a1 = dip.b1;
+    dip.a2 = (1.0f - dipAlpha / dipA) / dipA0;
+    key.directH2Dip = dip;
+    key.bodyH2Dip = dip;
+    key.returnH2Dip = dip;
+    key.directRadiationState1 = 0.0f;
+    key.directRadiationState2 = 0.0f;
+    key.bodyRadiationState1 = 0.0f;
+    key.bodyRadiationState2 = 0.0f;
+    key.waveguideHammerPosition = 0.0f;
+}
+
+void FeltPianoEngine::configureLongitudinalModes (PianoKey& key) noexcept
+{
+    // Longitudinal motion is most audible in wound bass and tenor strings. A
+    // squared transverse-tension proxy drives two short resonances whose modal
+    // frequencies rise with the scale length; the contribution fades out
+    // before the upper register, where it would read as metallic coloration.
+    key.longitudinalAmount = std::clamp (
+        static_cast<float> (68 - key.midiNote) / 14.0f, 0.0f, 1.0f);
+    const auto baseFrequency = 900.0f
+                               * std::pow (2.0f,
+                                           static_cast<float> (key.midiNote
+                                                               - minimumMidiNote)
+                                               / 24.0f);
+    constexpr std::array<float, longitudinalModeCount> frequencyRatios {
+        1.0f, 1.61f
+    };
+    constexpr std::array<float, longitudinalModeCount> decayTimes {
+        0.17f, 0.105f
+    };
+    constexpr std::array<float, longitudinalModeCount> outputWeights {
+        2.10f, -1.30f
+    };
+    const auto frequencyLimit = 0.42f * static_cast<float> (sampleRate);
+    for (int index = 0; index < longitudinalModeCount; ++index)
+    {
+        auto& mode = key.longitudinalModes[static_cast<std::size_t> (index)];
+        const auto variation = hashToSignedFloat (
+            key.keySeed, 3600ULL + static_cast<std::uint64_t> (index));
+        const auto frequency = baseFrequency
+                               * frequencyRatios[static_cast<std::size_t> (index)]
+                               * std::exp (0.018f * variation);
+        if (key.longitudinalAmount <= 0.0f || frequency >= frequencyLimit)
+        {
+            mode.coefficient1 = 0.0f;
+            mode.coefficient2 = 0.0f;
+            mode.inputGain = 0.0f;
+            mode.outputGain = 0.0f;
+            mode.clear();
+            continue;
+        }
+
+        const auto decayTime = decayTimes[static_cast<std::size_t> (index)]
+                               * std::exp (0.10f * variation);
+        const auto radius = radiusForT60 (decayTime, sampleRate);
+        const auto omega = twoPi * frequency / static_cast<float> (sampleRate);
+        mode.coefficient1 = 2.0f * radius * std::cos (omega);
+        mode.coefficient2 = -(radius * radius);
+        mode.inputGain = (1.0f - radius * radius)
+                         * std::max (0.02f, std::abs (std::sin (omega)));
+        mode.outputGain = key.longitudinalAmount
+                          * outputWeights[static_cast<std::size_t> (index)];
+        mode.clear();
+    }
+}
+
+void FeltPianoEngine::applyImperfectionToKeyModes (PianoKey& key,
+                                                    bool resetSmoothing) noexcept
+{
+    const auto amount = organicAmount (parameters.imperfection);
+    for (int index = 0; index < key.modeCount; ++index)
+    {
+        auto& mode = key.modes[static_cast<std::size_t> (index)];
+        mode.frequency = mode.subtleFrequency
+                         + amount * (mode.extremeFrequency - mode.subtleFrequency);
+        mode.settledCosine = mode.subtleCosine
+                             + amount * (mode.extremeCosine - mode.subtleCosine);
+        mode.targetCosine = mode.settledCosine;
+        mode.sine = mode.subtleSine + amount * (mode.extremeSine - mode.subtleSine);
+        const auto omega = twoPi * mode.frequency / static_cast<float> (sampleRate);
+        mode.pitchDerivativePerCent = -mode.sine * omega * std::log (2.0f) / 1200.0f;
+        mode.naturalRadius = mode.subtleNaturalRadius
+                             + amount * (mode.extremeNaturalRadius
+                                         - mode.subtleNaturalRadius);
+        mode.dampedRadius = mode.subtleDampedRadius
+                            + amount * (mode.extremeDampedRadius
+                                        - mode.subtleDampedRadius);
+
+        if (resetSmoothing)
+        {
+            mode.cosine = mode.settledCosine;
+            mode.currentRadius = mode.naturalRadius;
+        }
+
+        mode.targetRadius = key.keyDown || key.heldBySustain
+                                ? mode.naturalRadius
+                                : mode.dampedRadius;
+    }
+}
+
+void FeltPianoEngine::applyImperfectionToWaveguides (PianoKey& key,
+                                                      bool resetState) noexcept
+{
+    // Integer delay and dispersion topology are deliberately latched while a
+    // key rings. Rebuilding an active loop would splice unrelated phases and
+    // can inject energy; the next fresh strike receives the new personality.
+    if (resetState && key.modeCount > 0)
+        configureKeyWaveguides (key);
+}
+
+void FeltPianoEngine::configureSoundboard() noexcept
+{
+    float lowFrequency = 54.0f;
+    for (std::size_t index = 0; index < soundboard.size(); ++index)
+    {
+        auto& mode = soundboard[index];
+        float frequency = 0.0f;
+        float decayTime = 0.05f;
+        float inputScale = 0.22f;
+        float radiationScale = 0.50f;
+        int xOrder = 1;
+        int yOrder = 1;
+
+        if (index < static_cast<std::size_t> (lowSoundboardModeCount))
+        {
+            const auto spacingVariation = hashToSignedFloat (
+                patchSeed, 900ULL + static_cast<std::uint64_t> (index));
+            const auto spacing = (14.0f + 2.45f * static_cast<float> (index))
+                                 * (1.0f + 0.18f * spacingVariation);
+            const auto remainingModes = static_cast<float> (
+                lowSoundboardModeCount - static_cast<int> (index) - 1);
+            const auto frequencyCeiling = 0.43f * static_cast<float> (sampleRate)
+                                          - 2.0f * remainingModes;
+            lowFrequency = std::min (lowFrequency + spacing, frequencyCeiling);
+            frequency = lowFrequency;
+
+            const auto lossVariation = hashToSignedFloat (
+                patchSeed, 1000ULL + static_cast<std::uint64_t> (index));
+            const auto lossFactor = 0.022f + 0.004f * lossVariation;
+            decayTime = std::clamp (6.9078f / (pi * lossFactor * frequency),
+                                    0.032f, 0.90f);
+            xOrder = 1 + static_cast<int> (index % 8);
+            yOrder = 1 + static_cast<int> ((index * 5 + index / 8) % 7);
+        }
+        else
+        {
+            const auto highIndex = static_cast<int> (index)
+                                   - lowSoundboardModeCount;
+            const auto position = (static_cast<float> (highIndex) + 0.5f)
+                                  / static_cast<float> (highSoundboardModeCount);
+            const auto frequencyCeiling = std::min (
+                9000.0f, 0.42f * static_cast<float> (sampleRate));
+            const auto frequencyFloor = std::min (2200.0f,
+                                                  0.65f * frequencyCeiling);
+            frequency = frequencyFloor
+                        * std::pow (frequencyCeiling / frequencyFloor, position);
+            const auto lossVariation = hashToSignedFloat (
+                patchSeed, 2000ULL + static_cast<std::uint64_t> (highIndex));
+            decayTime = std::clamp (
+                0.068f * std::pow (0.012f / 0.068f, position)
+                    * std::exp (0.14f * lossVariation),
+                0.010f, 0.075f);
+            inputScale = 0.13f;
+            radiationScale = 0.30f;
+            xOrder = 5 + highIndex % 9;
+            yOrder = 4 + (highIndex * 5) % 10;
+        }
+
+        const auto radius = radiusForT60 (decayTime, sampleRate);
+        const auto omega = twoPi * frequency / static_cast<float> (sampleRate);
+        mode.coefficient1 = 2.0f * radius * std::cos (omega);
+        mode.coefficient2 = -(radius * radius);
+        mode.inputGain = (1.0f - radius * radius) * std::abs (std::sin (omega))
+                         * inputScale;
+        mode.velocityNormalisation = 1.0f
+                                     / std::max (2.0f * std::sin (0.5f * omega),
+                                                 1.0e-5f);
+        const auto feedbackFade = std::clamp ((frequency - 1400.0f) / 1800.0f,
+                                              0.0f, 1.0f);
+        mode.feedbackParticipation
+            = 1.0f - feedbackFade * feedbackFade
+                         * (3.0f - 2.0f * feedbackFade);
+
+        constexpr std::array<float, bridgeRegionCount> bridgeX {
+            0.16f, 0.36f, 0.59f, 0.82f
+        };
+        constexpr std::array<float, bridgeRegionCount> bridgeY {
+            0.36f, 0.45f, 0.54f, 0.62f
+        };
+        const auto legacyBassShape = plateModeShape (xOrder, yOrder, 0.20f, 0.42f);
+        const auto legacyTrebleShape = plateModeShape (xOrder, yOrder, 0.73f, 0.56f);
+        const auto legacyNormalisation = std::max (
+            0.22f,
+            std::sqrt (0.5f * (legacyBassShape * legacyBassShape
+                               + legacyTrebleShape * legacyTrebleShape)));
+        mode.legacyBassCoupling = std::clamp (legacyBassShape / legacyNormalisation,
+                                              -1.6f, 1.6f);
+        mode.legacyTrebleCoupling = std::clamp (
+            legacyTrebleShape / legacyNormalisation, -1.6f, 1.6f);
+        std::array<float, bridgeRegionCount> inputShapes {};
+        float inputShapeEnergy = 0.0f;
+        for (int region = 0; region < bridgeRegionCount; ++region)
+        {
+            const auto arrayIndex = static_cast<std::size_t> (region);
+            inputShapes[arrayIndex] = plateModeShape (xOrder, yOrder,
+                                                      bridgeX[arrayIndex],
+                                                      bridgeY[arrayIndex]);
+            inputShapeEnergy += inputShapes[arrayIndex] * inputShapes[arrayIndex];
+        }
+        const auto inputNormalisation = std::max (
+            0.22f,
+            std::sqrt (inputShapeEnergy / static_cast<float> (bridgeRegionCount)));
+        for (int region = 0; region < bridgeRegionCount; ++region)
+        {
+            const auto arrayIndex = static_cast<std::size_t> (region);
+            mode.regionCoupling[arrayIndex] = std::clamp (
+                inputShapes[arrayIndex] / inputNormalisation, -1.6f, 1.6f);
+        }
+
+        const auto leftDiffuse = hashToSignedFloat (
+            patchSeed, 2100ULL + static_cast<std::uint64_t> (index));
+        const auto rightDiffuse = hashToSignedFloat (
+            patchSeed, 2200ULL + static_cast<std::uint64_t> (index));
+        const auto leftShape = 0.82f * plateModeShape (xOrder, yOrder, 0.28f, 0.30f)
+                               + 0.18f * leftDiffuse;
+        const auto rightShape = 0.82f * plateModeShape (xOrder, yOrder, 0.69f, 0.68f)
+                                + 0.18f * rightDiffuse;
+        const auto outputNormalisation = std::max (
+            0.22f, std::sqrt (0.5f * (leftShape * leftShape
+                                     + rightShape * rightShape)));
+        const auto radiationVariation = hashToSignedFloat (
+            patchSeed, 1200ULL + static_cast<std::uint64_t> (index));
+        const auto radiation = radiationScale * (1.0f + 0.12f * radiationVariation);
+        mode.leftGain = radiation
+                        * std::clamp (leftShape / outputNormalisation, -1.6f, 1.6f);
+        mode.rightGain = radiation
+                         * std::clamp (rightShape / outputNormalisation, -1.6f, 1.6f);
+        mode.clear();
+    }
+}
+
+void FeltPianoEngine::configureSympatheticStrings() noexcept
+{
+    const auto frequencyLimit = 0.42f * static_cast<float> (sampleRate);
+    for (int keyIndex = 0; keyIndex < numberOfKeys; ++keyIndex)
+    {
+        auto& sympatheticKey = sympatheticStrings[static_cast<std::size_t> (keyIndex)];
+        const auto midiNote = minimumMidiNote + keyIndex;
+        const auto fundamental = midiNoteToFrequency (midiNote);
+        const auto distance = static_cast<float> (midiNote - 60);
+        const auto inharmonicity = 0.000060f + 0.00000013f * distance * distance;
+        const auto upperRegister = std::clamp (
+            static_cast<float> (midiNote - 72) / 24.0f, 0.0f, 1.0f);
+        sympatheticKey.bridgePosition = static_cast<float> (keyIndex)
+                                          / static_cast<float> (numberOfKeys - 1);
+
+        for (int partialIndex = 0; partialIndex < sympatheticPartialCount; ++partialIndex)
+        {
+            auto& mode = sympatheticKey.modes[static_cast<std::size_t> (partialIndex)];
+            const auto partial = static_cast<float> (partialIndex + 1);
+            const auto detuneCents = (0.24f + 1.20f * upperRegister * upperRegister)
+                                     * hashToSignedFloat (
+                patchSeed,
+                3100ULL + static_cast<std::uint64_t> (keyIndex * 11 + partialIndex));
+            const auto frequency = fundamental * partial
+                                   * std::sqrt (1.0f + inharmonicity * partial * partial)
+                                   * std::pow (2.0f, detuneCents / 1200.0f);
+            if (frequency >= frequencyLimit)
+            {
+                mode.cosine = 1.0f;
+                mode.naturalRadius = 0.0f;
+                mode.dampedRadius = 0.0f;
+                mode.inputCoefficient = 0.0f;
+                mode.outputWeight = 0.0f;
+                mode.clear();
+                continue;
+            }
+
+            const auto decayVariation = hashToSignedFloat (
+                patchSeed,
+                3300ULL + static_cast<std::uint64_t> (keyIndex * 13 + partialIndex));
+            const auto naturalT60 = std::clamp (
+                (0.72f + 4.4f
+                              / (1.0f + std::pow (frequency / 520.0f, 1.35f)))
+                    * std::pow (partial, -0.13f)
+                    * std::exp (0.08f * decayVariation),
+                0.45f, 5.2f);
+            const auto dampedT60 = std::clamp (
+                0.040f + 0.15f
+                             / (1.0f + std::pow (frequency / 360.0f, 0.75f)),
+                0.035f, 0.18f);
+            const auto omega = twoPi * frequency / static_cast<float> (sampleRate);
+            mode.cosine = std::cos (omega);
+            mode.naturalRadius = radiusForT60 (naturalT60, sampleRate);
+            mode.dampedRadius = radiusForT60 (dampedT60, sampleRate);
+            const auto coupling = 0.045f * std::pow (partial, -0.48f);
+            mode.inputCoefficient = coupling * 2.0f
+                                    * (1.0f - mode.naturalRadius)
+                                    * std::max (0.02f, std::abs (std::sin (omega)));
+            mode.outputWeight = std::pow (partial, -0.42f);
+            mode.clear();
+        }
+    }
+}
+
+void FeltPianoEngine::updateStereoPans() noexcept
+{
+    const auto imperfection = organicAmount (parameters.imperfection);
+    for (auto& key : keys)
+    {
+        const auto position = 2.0f * static_cast<float> (key.midiNote - minimumMidiNote)
+                              / static_cast<float> (maximumMidiNote - minimumMidiNote) - 1.0f;
+        const auto pan = std::clamp ((0.45f * position
+                                     + 0.02f * imperfection * key.panPersonality)
+                                        * parameters.stereoWidth,
+                                    -0.95f, 0.95f);
+        key.targetPanLeft = std::sqrt (0.5f * (1.0f - pan));
+        key.targetPanRight = std::sqrt (0.5f * (1.0f + pan));
+    }
+}
+
+void FeltPianoEngine::updateMechanicalGains() noexcept
+{
+    const auto baseMechanicsGain = std::pow (parameters.mechanics, 1.5f);
+    const auto imperfection = organicAmount (parameters.imperfection);
+    for (auto& key : keys)
+        key.mechanicalOutputGain = baseMechanicsGain
+                                   * decibelsToGain (key.mechanicsPersonality * imperfection);
+}
+
+void FeltPianoEngine::injectStrike (PianoKey& key, float velocity) noexcept
+{
+    ++key.strikeCounter;
+    const auto imperfection = organicAmount (parameters.imperfection);
+    const auto texture = std::pow (velocity, 0.55f);
+    const auto touch = std::pow (velocity, 0.85f);
+    const auto eventSeed = static_cast<std::uint64_t> (key.strikeCounter) * 0x9e37ULL;
+    const auto forceVariation = hashToSignedFloat (key.keySeed, eventSeed + 11ULL);
+    const auto hardnessVariation = hashToSignedFloat (key.keySeed, eventSeed + 23ULL);
+    const auto lateralVariation = hashToSignedFloat (key.keySeed, eventSeed + 37ULL);
+    const auto asymmetryVariation = hashToSignedFloat (key.keySeed, eventSeed + 53ULL);
+    const auto rangeDb = 18.0f + 24.0f * parameters.dynamics;
+    const auto levelDb = -3.0f - rangeDb * (1.0f - touch)
+                         + forceVariation * (0.25f + 0.75f * imperfection);
+    const auto level = decibelsToGain (levelDb);
+    const auto cutoffBase = 1400.0f * std::pow (2.0f, 1.55f * texture);
+    const auto cutoff = cutoffBase
+                        * std::pow (2.0f, 0.55f - 1.1f * parameters.felt)
+                        * std::pow (2.0f,
+                                    hardnessVariation
+                                        * (0.025f + 0.10f * imperfection));
+    const auto hammerPosition = 0.118f
+                                + key.hammerPersonality * (0.002f + 0.014f * imperfection)
+                                + lateralVariation * (0.0006f + 0.0030f * imperfection);
+
+    std::array<float, 4> strikeAnchors {};
+    for (std::size_t index = 0; index < strikeAnchors.size(); ++index)
+        strikeAnchors[index] = hashToSignedFloat (
+            key.keySeed,
+            static_cast<std::uint64_t> (key.strikeCounter) * 101ULL + 40ULL + index);
+
+    std::array<float, maximumModes> rawWeights {};
+    std::array<float, maximumPrimaryStrings> stringWeightSquares {};
+    float sumSquares = 0.0f;
+    for (int index = 0; index < key.modeCount; ++index)
+    {
+        const auto& mode = key.modes[static_cast<std::size_t> (index)];
+        const auto partial = static_cast<float> (mode.partial);
+        const auto comb = std::sin (pi * partial * hammerPosition);
+        const auto rolloff = 0.95f
+                                 * std::exp (-std::pow (mode.frequency
+                                                            / std::max (180.0f, cutoff),
+                                                        1.15f))
+                             + 0.05f * std::exp (-mode.frequency / 6500.0f);
+        const auto slope = std::pow (partial, 0.34f + 0.22f * parameters.felt);
+        const auto keyDb = interpolateAnchors (key.spectralAnchors, mode.partial)
+                           * (0.4f + 2.5f * imperfection);
+        const auto strikeDb = interpolateAnchors (strikeAnchors, mode.partial)
+                              * (0.15f + 0.55f * imperfection);
+        const auto personalityGain = decibelsToGain (keyDb + strikeDb);
+        const auto lateralAmount = (0.06f + 0.12f * imperfection) * lateralVariation;
+        const auto asymmetryAmount = (0.025f + 0.06f * imperfection)
+                                     * asymmetryVariation;
+        float unisonStrikeScale = 1.0f;
+        if (mode.stringCount == 2)
+            unisonStrikeScale = mode.stringIndex == 0
+                                    ? 1.0f + lateralAmount
+                                    : 1.0f - lateralAmount;
+        else if (mode.stringCount == 3)
+        {
+            constexpr std::array<float, 3> lateralSigns { 1.0f, 0.0f, -1.0f };
+            constexpr std::array<float, 3> asymmetrySigns { 1.0f, -2.0f, 1.0f };
+            unisonStrikeScale
+                += lateralAmount
+                       * lateralSigns[static_cast<std::size_t> (mode.stringIndex)]
+                   + asymmetryAmount
+                         * asymmetrySigns[static_cast<std::size_t> (mode.stringIndex)];
+        }
+        const auto weight = comb * rolloff * personalityGain * mode.stringWeight
+                            * unisonStrikeScale / slope;
+        rawWeights[static_cast<std::size_t> (index)] = weight;
+        sumSquares += weight * weight;
+        if (mode.stringIndex >= 0 && mode.stringIndex < key.stringCount)
+            stringWeightSquares[static_cast<std::size_t> (mode.stringIndex)]
+                += weight * weight;
+    }
+
+    auto* contact = &key.hammerContacts.front();
+    for (auto& candidate : key.hammerContacts)
+    {
+        if (! candidate.active)
+        {
+            contact = &candidate;
+            break;
+        }
+        if (candidate.approximateLevel() < contact->approximateLevel())
+            contact = &candidate;
+    }
+
+    contact->clear();
+    const auto rangePosition = static_cast<float> (key.midiNote - minimumMidiNote)
+                               / static_cast<float> (maximumMidiNote - minimumMidiNote);
+    const auto contactMs = std::clamp (
+        (0.75f + 1.15f * parameters.felt)
+            * (1.05f - 0.22f * texture)
+            * (1.03f - 0.62f * rangePosition * rangePosition)
+            * std::exp (hardnessVariation * (0.055f + 0.22f * imperfection)),
+        0.42f, 2.40f);
+    contact->contactSamples = std::clamp (
+        static_cast<int> (contactMs * 0.001f * static_cast<float> (sampleRate)),
+        8, static_cast<int> (0.006f * sampleRate));
+    contact->sampleIndex = 0;
+    contact->bodyGain = level * 0.30f;
+    const auto contactHardness = std::clamp (
+        0.55f * (1.0f - parameters.felt) + 0.45f * texture
+            + 0.04f * imperfection * hardnessVariation,
+        0.0f, 1.0f);
+    const auto hammerPhaseStep = pi / static_cast<float> (contact->contactSamples);
+    contact->hammerVelocity = hammerPhaseStep;
+    contact->hammerStiffness = hammerPhaseStep * hammerPhaseStep;
+    contact->hammerExponent = 2.20f + 0.80f * contactHardness;
+    contact->forceNormalisation = 1.0f / std::max (1.0e-6f,
+                                                   2.0f * hammerPhaseStep);
+    contact->stringMotionScale = 4.5f + 2.0f * texture + 0.9f * imperfection;
+    contact->feltHysteresis = 0.10f + 0.06f * parameters.felt
+                              + 0.025f * imperfection * std::abs (hardnessVariation);
+    contact->maximumDelaySamples = 0;
+
+    const auto reciprocalNormalisation = 1.0f
+                                         / std::sqrt (std::max (sumSquares, 1.0e-12f));
+    const auto normalisation = level * 0.30f * reciprocalNormalisation;
+    const auto pitchGlideCents = std::clamp (
+        (0.04f + 2.2f * std::pow (velocity, 2.4f))
+            * (1.0f - 0.35f * rangePosition)
+            * (0.70f + 0.80f * imperfection)
+            * (1.0f + forceVariation * (0.05f + 0.15f * imperfection)),
+        0.0f, 3.8f);
+    for (int index = 0; index < key.modeCount; ++index)
+    {
+        auto& mode = key.modes[static_cast<std::size_t> (index)];
+        const auto stateMagnitude = std::sqrt (mode.state1 * mode.state1
+                                               + mode.state2 * mode.state2);
+        const auto accumulationReduction = 1.0f
+                                           / (1.0f + 2.0f * std::max (0.0f,
+                                                                      stateMagnitude - 0.30f));
+        contact->modeGains[static_cast<std::size_t> (index)]
+            = rawWeights[static_cast<std::size_t> (index)]
+              * normalisation * mode.sine * accumulationReduction;
+        contact->observationGains[static_cast<std::size_t> (index)]
+            = rawWeights[static_cast<std::size_t> (index)]
+              * reciprocalNormalisation;
+        contact->maximumDelaySamples = std::max (
+            contact->maximumDelaySamples,
+            std::min (mode.contactDelaySamples,
+                      static_cast<int> (contact->forceHistory.size()) - 1));
+
+        const auto hasPitchGlide = mode.partial <= 8 && mode.frequency < 3000.0f;
+        float unisonPosition = 0.0f;
+        if (mode.stringCount == 2)
+            unisonPosition = mode.stringIndex == 0 ? -0.5f : 0.5f;
+        else if (mode.stringCount == 3)
+            unisonPosition = static_cast<float> (mode.stringIndex - 1);
+        const auto stringGlideScale = 1.0f
+                                      + 0.28f * imperfection * lateralVariation
+                                            * unisonPosition;
+        mode.pitchRelaxScale = std::clamp (
+            1.0f + (0.03f + 0.24f * imperfection) * hardnessVariation
+                + 0.22f * imperfection * lateralVariation * unisonPosition,
+            0.65f, 1.45f);
+        const auto freshState = stateMagnitude < 1.0e-8f;
+        auto existingGlideCents = 0.0f;
+        if (! freshState && hasPitchGlide
+            && std::abs (mode.pitchDerivativePerCent) > 1.0e-12f)
+            existingGlideCents = std::clamp (
+                (mode.cosine - mode.settledCosine) / mode.pitchDerivativePerCent,
+                0.0f, 3.8f);
+        const auto accumulatedGlide = hasPitchGlide
+                                          ? std::min (
+                                                3.8f,
+                                                existingGlideCents
+                                                    + pitchGlideCents
+                                                          * (1.0f
+                                                             - existingGlideCents / 3.8f))
+                                          : 0.0f;
+        mode.targetCosine = std::clamp (
+            mode.settledCosine
+                + mode.pitchDerivativePerCent * accumulatedGlide * stringGlideScale,
+            -0.9999f, 0.9999f);
+        if (freshState)
+            mode.cosine = mode.targetCosine;
+    }
+    for (int stringIndex = 0; stringIndex < key.stringCount; ++stringIndex)
+    {
+        const auto arrayIndex = static_cast<std::size_t> (stringIndex);
+        const auto modalShare = std::sqrt (stringWeightSquares[arrayIndex]);
+        const auto upperRegister = std::clamp (
+            static_cast<float> (key.midiNote - 72) / 24.0f, 0.0f, 1.0f);
+        const auto relativeCutoff = (1.45f + 0.40f * texture
+                                     + 0.12f * (1.0f - parameters.felt))
+                                    * std::pow (2.0f,
+                                                0.25f * (0.50f - parameters.felt))
+                                    + 1.80f * upperRegister * upperRegister;
+        const auto stringCutoff = std::min (
+            cutoff * (1.0f + 1.80f * upperRegister * upperRegister),
+            key.strings[arrayIndex].frequency * relativeCutoff);
+        const auto excitationPole = std::exp (
+            -twoPi * stringCutoff / static_cast<float> (sampleRate));
+        const auto fundamentalOmega = twoPi * key.strings[arrayIndex].frequency
+                                      / static_cast<float> (sampleRate);
+        const auto fundamentalMagnitude = onePoleMagnitude (
+            excitationPole, fundamentalOmega);
+        const auto feltNormalisation = std::clamp (
+            1.0f / std::max (0.05f,
+                             fundamentalMagnitude * fundamentalMagnitude),
+            1.0f, 16.0f);
+        contact->stringGains[arrayIndex] = normalisation * modalShare
+                                           * feltNormalisation;
+        contact->stringObservationGains[arrayIndex]
+            = modalShare * reciprocalNormalisation;
+        contact->excitationCoefficients[arrayIndex] = std::clamp (
+            1.0f - excitationPole,
+            0.001f, 1.0f);
+        contact->hammerCombDelaySamples[arrayIndex] = std::clamp (
+            hammerPosition * static_cast<float> (sampleRate)
+                / std::max (20.0f, key.strings[arrayIndex].frequency),
+            0.0f, static_cast<float> (maximumHammerCombDelaySamples - 2));
+        contact->maximumDelaySamples = std::max (
+            contact->maximumDelaySamples,
+            static_cast<int> (std::ceil (contact->hammerCombDelaySamples[arrayIndex])));
+    }
+    contact->previousStringPosition = std::clamp (
+        key.waveguideHammerPosition * contact->stringMotionScale, -0.45f, 0.45f);
+    contact->hammerPosition = contact->previousStringPosition;
+    contact->maximumContactSamples = 3 * contact->contactSamples
+                                     + contact->maximumDelaySamples + 4;
+    contact->active = true;
+}
+
+void FeltPianoEngine::beginDamping (PianoKey& key, bool addDamperNoise) noexcept
+{
+    key.heldBySustain = false;
+    const auto organic = organicAmount (parameters.imperfection);
+    const auto eventDelayVariation = hashToSignedFloat (
+        key.keySeed,
+        1700ULL + static_cast<std::uint64_t> (key.strikeCounter) * 13ULL);
+    for (int index = 0; index < key.stringCount; ++index)
+    {
+        auto& string = key.strings[static_cast<std::size_t> (index)];
+        const auto fixedDelayVariation = hashToSignedFloat (
+            key.keySeed,
+            700ULL + static_cast<std::uint64_t> (index));
+        const auto delayMs = std::clamp (
+            static_cast<float> (string.damperOrder) * (0.50f + 1.40f * organic)
+                + 0.20f * fixedDelayVariation
+                + (0.15f + 0.35f * organic) * eventDelayVariation,
+            0.0f, 4.5f);
+        string.dampingDelaySamples = static_cast<int> (
+            delayMs * 0.001f * static_cast<float> (sampleRate));
+        string.targetLoopGain = string.dampingDelaySamples > 0
+                                    ? string.naturalLoopGain
+                                    : string.dampedLoopGain;
+        string.targetLossPole = string.dampingDelaySamples > 0
+                                    ? string.naturalLossPole
+                                    : string.dampedLossPole;
+    }
+
+    if (addDamperNoise)
+    {
+        const auto variation = hashToSignedFloat (
+            key.keySeed, static_cast<std::uint64_t> (key.strikeCounter) * 43ULL);
+        launchTransient (key, TransientType::damper,
+                         std::pow (key.lastVelocity, 0.55f), variation, 0);
+    }
+}
+
+void FeltPianoEngine::setNaturalDecay (PianoKey& key) noexcept
+{
+    for (int index = 0; index < key.stringCount; ++index)
+    {
+        auto& string = key.strings[static_cast<std::size_t> (index)];
+        string.dampingDelaySamples = 0;
+        string.targetLoopGain = string.naturalLoopGain;
+        string.targetLossPole = string.naturalLossPole;
+    }
+}
+
+void FeltPianoEngine::launchTransient (PianoKey& key,
+                                       TransientType type,
+                                       float velocityTexture,
+                                       float variation,
+                                       int delaySamples) noexcept
+{
+    auto* slot = &key.transients.front();
+    for (auto& candidate : key.transients)
+    {
+        if (! candidate.active)
+        {
+            slot = &candidate;
+            break;
+        }
+        if (candidate.approximateLevel() < slot->approximateLevel())
+            slot = &candidate;
+    }
+
+    const auto typeValue = static_cast<std::uint64_t> (type);
+    const auto seed = hashValues (
+        key.keySeed,
+        static_cast<std::uint64_t> (key.strikeCounter) * 257ULL + typeValue * 17ULL);
+    slot->start (type, sampleRate, seed, velocityTexture, variation,
+                 key.bridgePosition, delaySamples);
+}
+
+FeltPianoEngine::PianoKey* FeltPianoEngine::chooseKeyToSteal() noexcept
+{
+    PianoKey* best = nullptr;
+    auto bestScore = std::numeric_limits<float>::max();
+    for (auto& key : keys)
+    {
+        if (! key.active)
+            continue;
+
+        const auto heldPenalty = key.keyDown ? 1000.0f : (key.heldBySustain ? 10.0f : 0.0f);
+        const auto agePenalty = static_cast<float> (key.age) * 1.0e-9f;
+        const auto score = heldPenalty + key.smoothedEnergy + agePenalty;
+        if (score < bestScore)
+        {
+            bestScore = score;
+            best = &key;
+        }
+    }
+    return best;
+}
+
+float FeltPianoEngine::midiNoteToFrequency (int midiNote) noexcept
+{
+    return 440.0f * std::pow (2.0f, static_cast<float> (midiNote - 69) / 12.0f);
+}
+
+float FeltPianoEngine::decibelsToGain (float decibels) noexcept
+{
+    return std::pow (10.0f, decibels / 20.0f);
+}
+
+float FeltPianoEngine::clamp01 (float value) noexcept
+{
+    return std::clamp (value, 0.0f, 1.0f);
+}
+
+float FeltPianoEngine::interpolateAnchors (const std::array<float, 4>& anchors,
+                                           int partial) noexcept
+{
+    const auto position = std::clamp (std::log2 (static_cast<float> (std::max (1, partial)))
+                                      / 6.0f * 3.0f,
+                                      0.0f, 3.0f);
+    const auto lower = std::min (2, static_cast<int> (position));
+    const auto fraction = position - static_cast<float> (lower);
+    return anchors[static_cast<std::size_t> (lower)]
+           + fraction * (anchors[static_cast<std::size_t> (lower + 1)]
+                         - anchors[static_cast<std::size_t> (lower)]);
+}
+} // namespace additivepiano
