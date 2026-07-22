@@ -1,0 +1,114 @@
+# Additive Piano
+
+Additive Piano is a sample-free, procedural felt-upright instrument for Apple
+Silicon Macs. Version 0.6.0 synthesizes the hammer, strings, bridge,
+soundboard, sympathetic response, and close mechanical detail in real time.
+There is no sample player, recorded audio, white-noise excitation layer,
+convolution, or reverb.
+
+The primary string model is now a set of persistent, coupled digital
+waveguides. Each key owns two waveguide strings in MIDI 36-42 and three in MIDI
+43-96. Every loop combines an integer delay, fractional-delay tuning allpass,
+up to two dispersion allpasses, and a frequency-dependent loss filter. The
+loop phase is fitted against stiff-string partial targets, so the overtones
+stretch together rather than behaving like a perfectly harmonic oscillator.
+Natural and damper losses are fitted separately.
+
+The hammer is a causal, nonlinear contact model rather than a noise burst or a
+precomputed attack envelope. A dimensionless hammer mass compresses hysteretic
+felt against the previous-sample string observation; the resulting force feeds
+the same waveguide strings. Two-pole felt smoothing and a fractionally delayed,
+opposite force create the hammer-position comb without putting a time-varying
+filter inside a string loop. The nominal 0.42-2.40 ms contact target calibrates
+velocity and stiffness, while separation normally emerges from hammer/string
+motion. A bounded timeout remains only as a safety guard.
+
+Unison coupling is passive. At the bridge, each string arrival moves only a
+tiny amount toward the weighted unison mean. The common mode is preserved and
+the differential modes are contracted, allowing slow beating without an
+energy-creating crossfeed. The soundboard provides the more audible exchange:
+its low modal velocities return one sample later through the same signed bridge
+map and per-string bridge weights used for excitation. This is an efficient
+reciprocal approximation, not a calibrated bridge-impedance solver.
+
+The 72-mode soundboard combines 48 irregular lower modes with 24 short
+high-frequency modes. It is driven through an 88% bass/treble map plus a 12%
+four-region bridge map and radiates modal velocity into dry stereo. A broad
+H2 correction, centered near 2.05 times each key's fundamental, is applied to
+the direct, body-drive, and returned-body paths to prevent the exposed second
+harmonic from reading like an electric piano. The dip is strongest below MIDI
+72 and fades away through the upper register.
+
+A separate, stable one-way sympathetic bank follows the first six possible
+partials of every supported key. It listens to the main bridge while that key
+is held, the sustain pedal is down, or the note is in the undamped sympathetic
+top register (MIDI 89 and above), then radiates through the same body. Two
+short longitudinal resonances add restrained wound-string strain in the bass
+and tenor. Key-bed, release, and damper details are deterministic clusters of
+short modal impacts; they do not use generated noise.
+
+The result remains deliberately soundboard-dominant, soft, dark, intimate,
+dry, organic, and slightly uncanny. It is a compact perceptual/physical model,
+not a claim of complete piano mechanics. Whether the voicing reads as
+sufficiently acoustic remains a listening question rather than an automated
+claim.
+
+The first milestone covers MIDI notes 36 through 96 (Ableton Live 12's C1-C6),
+uses simple sustain-pedal behavior, and targets 32 simultaneously sounding
+keys on a base Apple Silicon M1 at 48 kHz with a 128-sample buffer. The plugin
+targets native arm64 VST3 and Audio Unit instruments and ships with one
+canonical preset.
+
+## Build on macOS
+
+Requirements:
+
+- Apple Command Line Tools
+- CMake 3.22 or newer
+- JUCE 8, either cloned next to this repository as `../JUCE` or supplied with
+  `-DJUCE_DIR=/absolute/path/to/JUCE`
+
+```sh
+/Applications/CMake.app/Contents/bin/cmake \
+  -S . -B build -G "Unix Makefiles" \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DBUILD_TESTING=ON
+
+/Applications/CMake.app/Contents/bin/cmake --build build --parallel
+/Applications/CMake.app/Contents/bin/ctest --test-dir build --output-on-failure
+```
+
+The VST3 and AU bundles are written beneath
+`build/AdditivePiano_artefacts/RelWithDebInfo/`. They are not installed
+automatically.
+
+## Deterministic reference render
+
+```sh
+./build/AdditivePianoRender build/reference.wav
+```
+
+The renderer produces `build/reference.wav` and a matching
+`build/reference.mid` containing a fixed velocity ladder, repeated-note
+passage, chord, and sustain-pedal release. Both files come from the same event
+list, and MIDI note-pair matching is checked without accepting inserted events.
+The render exercises the same engine used by the plugin, and the MIDI file can
+be dragged directly into Ableton Live 12.
+
+## Current controls
+
+- Felt: nominal hammer-contact calibration, nonlinear felt behavior, and the
+  darkness of the two-pole string excitation
+- Dynamics: velocity-to-level range; velocity continues to change hammer
+  texture independently
+- Mechanics: level of deterministic key-bed, release, and damper impacts; the
+  coherent felt/string contact remains active at zero
+- Imperfection: a subtle-to-extreme range for stable per-key tuning, decay and
+  inharmonicity; per-strike force, hardness, lateral position and unison
+  balance; passive unison mixing; mechanical variation; and damper timing. The
+  canonical preset defaults to 55%
+- Stereo: player-perspective keyboard and soundboard width
+- Output: final level
+
+The project is released under the MIT License. See `LICENSE`.
