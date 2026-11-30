@@ -12,6 +12,8 @@ if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version" FORCE)
 endif()
 
+include(FetchContent)
+
 set(JUCE_DIR "" CACHE PATH "Path to a JUCE source checkout")
 
 if(JUCE_DIR)
@@ -19,10 +21,17 @@ if(JUCE_DIR)
 elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE/CMakeLists.txt")
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../JUCE" "${CMAKE_BINARY_DIR}/JUCE")
 else()
-    message(FATAL_ERROR
-        "JUCE was not found. Clone JUCE next to this repository or configure with "
-        "-DJUCE_DIR=/absolute/path/to/JUCE")
+    FetchContent_Declare(juce
+        URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.9.tar.gz
+        URL_HASH SHA256=5203f2509d7bf0a907f89dcc40ecbf875b44102aa86f0acf2003d2a633078450
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(juce)
 endif()
+
+FetchContent_Declare(clap-juce-extensions
+    GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
+    GIT_TAG 3837f4a6ed2ab0ba46aba69ae5b7041c7c64ce74)
+FetchContent_MakeAvailable(clap-juce-extensions)
 
 add_library(UprightCore STATIC
     Source/DSP/FeltPianoEngine.cpp
@@ -43,7 +52,7 @@ juce_add_plugin(Upright
     BUNDLE_ID "com.openfeltlab.upright"
     PLUGIN_MANUFACTURER_CODE OFLb
     PLUGIN_CODE Uprt
-    FORMATS AU VST3
+    FORMATS VST3
     PRODUCT_NAME "Upright"
     DESCRIPTION "A sample-free procedural felt piano"
     IS_SYNTH TRUE
@@ -74,16 +83,20 @@ target_link_libraries(Upright PRIVATE
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags)
 
+clap_juce_extensions_plugin(TARGET Upright
+    CLAP_ID "com.openfeltlab.upright"
+    CLAP_FEATURES instrument synthesizer stereo)
+
 if(APPLE)
     add_custom_command(TARGET Upright_VST3 POST_BUILD
         COMMAND /usr/bin/codesign --force --deep --sign -
                 "$<TARGET_BUNDLE_DIR:Upright_VST3>"
         COMMENT "Ad-hoc signing Upright VST3 after manifest generation"
         VERBATIM)
-    add_custom_command(TARGET Upright_AU POST_BUILD
+    add_custom_command(TARGET Upright_CLAP POST_BUILD
         COMMAND /usr/bin/codesign --force --deep --sign -
-                "$<TARGET_BUNDLE_DIR:Upright_AU>"
-        COMMENT "Ad-hoc signing Upright AU"
+                "$<TARGET_BUNDLE_DIR:Upright_CLAP>"
+        COMMENT "Ad-hoc signing Upright CLAP"
         VERBATIM)
 endif()
 

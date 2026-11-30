@@ -19,7 +19,7 @@ establish it.
 
 Version 0.6.0 targets:
 
-- native arm64 VST3 and Audio Unit instruments on macOS;
+- universal (arm64 and x86_64) VST3 and CLAP instruments on macOS;
 - Ableton Live 12 as the first host;
 - MIDI 36-96, labelled C1-C6 by Ableton;
 - 32 persistent sounding keys at 48 kHz / 128 samples on a base M1;

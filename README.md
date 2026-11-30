@@ -1,7 +1,7 @@
 # Upright
 
-Upright is a sample-free, procedural felt-upright instrument for Apple
-Silicon Macs. Version 0.6.0 synthesizes the hammer, strings, bridge,
+Upright is a sample-free, procedural felt-upright instrument for macOS
+(Apple Silicon and Intel). Version 0.6.0 synthesizes the hammer, strings, bridge,
 soundboard, sympathetic response, and close mechanical detail in real time.
 There is no sample player, recorded audio, white-noise excitation layer,
 convolution, or reverb.
@@ -56,8 +56,8 @@ claim.
 The first milestone covers MIDI notes 36 through 96 (Ableton Live 12's C1-C6),
 uses simple sustain-pedal behavior, and targets 32 simultaneously sounding
 keys on a base Apple Silicon M1 at 48 kHz with a 128-sample buffer. The plugin
-targets native arm64 VST3 and Audio Unit instruments and ships with one
-canonical preset.
+targets universal (Apple Silicon and Intel) VST3 and CLAP instruments on macOS
+11 or later and ships with one canonical preset.
 
 ## Build on macOS
 
@@ -65,8 +65,10 @@ Requirements:
 
 - Apple Command Line Tools
 - CMake 3.22 or newer
-- JUCE 8, either cloned next to this repository as `../JUCE` or supplied with
-  `-DJUCE_DIR=/absolute/path/to/JUCE`
+- Network access on the first configure: CMake fetches pinned versions of JUCE
+  8.0.9 and clap-juce-extensions. A JUCE 8.0.9+ checkout next to this
+  repository as `../JUCE`, or one supplied with
+  `-DJUCE_DIR=/absolute/path/to/JUCE`, is used instead when present
 
 ```sh
 /Applications/CMake.app/Contents/bin/cmake \
@@ -79,9 +81,15 @@ Requirements:
 /Applications/CMake.app/Contents/bin/ctest --test-dir build --output-on-failure
 ```
 
-The VST3 and AU bundles are written beneath
+The VST3 and CLAP bundles are written beneath
 `build/Upright_artefacts/RelWithDebInfo/`. They are not installed
 automatically.
+
+To build the universal installer, run `scripts/make-pkg.sh`. It writes
+`build/pkg/Upright-<version>-universal.pkg`, which installs only:
+
+- `/Library/Audio/Plug-Ins/VST3/Upright.vst3`
+- `/Library/Audio/Plug-Ins/CLAP/Upright.clap`
 
 ## Deterministic reference render
 
