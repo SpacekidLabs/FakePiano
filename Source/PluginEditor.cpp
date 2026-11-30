@@ -11,7 +11,7 @@ const auto feltRed = juce::Colour::fromRGB (125, 55, 47);
 const auto brass = juce::Colour::fromRGB (177, 139, 79);
 } // namespace
 
-class AdditivePianoAudioProcessorEditor::PianoPage final : public juce::Component
+class UprightAudioProcessorEditor::PianoPage final : public juce::Component
 {
 public:
     void paint (juce::Graphics& graphics) override
@@ -21,7 +21,7 @@ public:
 
         graphics.setColour (warmWhite);
         graphics.setFont (juce::FontOptions (34.0f, juce::Font::bold));
-        graphics.drawFittedText ("ADDITIVE PIANO", getLocalBounds().removeFromTop (75),
+        graphics.drawFittedText ("UPRIGHT", getLocalBounds().removeFromTop (75),
                                  juce::Justification::centredBottom, 1);
 
         graphics.setColour (warmWhite.withAlpha (0.62f));
@@ -73,7 +73,7 @@ public:
     }
 };
 
-class AdditivePianoAudioProcessorEditor::ControlsPage final : public juce::Component
+class UprightAudioProcessorEditor::ControlsPage final : public juce::Component
 {
 public:
     class ParameterKnob final : public juce::Component
@@ -165,8 +165,8 @@ private:
     std::array<std::unique_ptr<ParameterKnob>, 6> knobs;
 };
 
-AdditivePianoAudioProcessorEditor::AdditivePianoAudioProcessorEditor (
-    AdditivePianoAudioProcessor& owner)
+UprightAudioProcessorEditor::UprightAudioProcessorEditor (
+    UprightAudioProcessor& owner)
     : AudioProcessorEditor (&owner), ownerProcessor (owner)
 {
     tabs.setColour (juce::TabbedComponent::backgroundColourId, background);
@@ -181,12 +181,12 @@ AdditivePianoAudioProcessorEditor::AdditivePianoAudioProcessorEditor (
     setSize (780, 440);
 }
 
-void AdditivePianoAudioProcessorEditor::paint (juce::Graphics& graphics)
+void UprightAudioProcessorEditor::paint (juce::Graphics& graphics)
 {
     graphics.fillAll (background);
 }
 
-void AdditivePianoAudioProcessorEditor::resized()
+void UprightAudioProcessorEditor::resized()
 {
     tabs.setBounds (getLocalBounds());
 }

@@ -17,11 +17,11 @@ int main()
     constexpr int warmupBlocks = 375;
     constexpr int measuredBlocks = 1875;
 
-    auto engine = std::make_unique<additivepiano::FeltPianoEngine>();
+    auto engine = std::make_unique<upright::FeltPianoEngine>();
     engine->prepare (sampleRate);
-    for (int note = additivepiano::FeltPianoEngine::minimumMidiNote;
-         note < additivepiano::FeltPianoEngine::minimumMidiNote
-                    + additivepiano::FeltPianoEngine::maximumActiveKeys;
+    for (int note = upright::FeltPianoEngine::minimumMidiNote;
+         note < upright::FeltPianoEngine::minimumMidiNote
+                    + upright::FeltPianoEngine::maximumActiveKeys;
          ++note)
         engine->noteOn (note, 0.72f);
 
@@ -65,12 +65,12 @@ int main()
     const auto processingSeconds = std::accumulate (blockTimes.begin(), blockTimes.end(), 0.0)
                                    / 1000.0;
 
-    auto onsetEngine = std::make_unique<additivepiano::FeltPianoEngine>();
+    auto onsetEngine = std::make_unique<upright::FeltPianoEngine>();
     onsetEngine->prepare (sampleRate);
     const auto onsetStart = std::chrono::steady_clock::now();
-    for (int note = additivepiano::FeltPianoEngine::minimumMidiNote;
-         note < additivepiano::FeltPianoEngine::minimumMidiNote
-                    + additivepiano::FeltPianoEngine::maximumActiveKeys;
+    for (int note = upright::FeltPianoEngine::minimumMidiNote;
+         note < upright::FeltPianoEngine::minimumMidiNote
+                    + upright::FeltPianoEngine::maximumActiveKeys;
          ++note)
         onsetEngine->noteOn (note, 0.72f);
     for (int sample = 0; sample < blockSize; ++sample)
@@ -92,7 +92,7 @@ int main()
               << renderedSeconds / processingSeconds << "x checksum=" << checksum << '\n'
               << "densePeak=" << peak << " 32-noteOnBlock=" << onsetBlockMs << "ms\n";
 
-    return engine->getActiveKeyCount() == additivepiano::FeltPianoEngine::maximumActiveKeys
+    return engine->getActiveKeyCount() == upright::FeltPianoEngine::maximumActiveKeys
                    && std::isfinite (checksum)
                ? EXIT_SUCCESS
                : EXIT_FAILURE;

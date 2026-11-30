@@ -2,7 +2,7 @@
 """Print lightweight spectral metrics for a 32-bit float reference WAV.
 
 This developer utility intentionally depends only on NumPy. It understands the
-stereo float WAV emitted by AdditivePianoRender; it is not a general WAV reader.
+stereo float WAV emitted by UprightRender; it is not a general WAV reader.
 """
 
 from __future__ import annotations

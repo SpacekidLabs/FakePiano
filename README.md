@@ -1,6 +1,6 @@
-# Additive Piano
+# Upright
 
-Additive Piano is a sample-free, procedural felt-upright instrument for Apple
+Upright is a sample-free, procedural felt-upright instrument for Apple
 Silicon Macs. Version 0.6.0 synthesizes the hammer, strings, bridge,
 soundboard, sympathetic response, and close mechanical detail in real time.
 There is no sample player, recorded audio, white-noise excitation layer,
@@ -80,13 +80,13 @@ Requirements:
 ```
 
 The VST3 and AU bundles are written beneath
-`build/AdditivePiano_artefacts/RelWithDebInfo/`. They are not installed
+`build/Upright_artefacts/RelWithDebInfo/`. They are not installed
 automatically.
 
 ## Deterministic reference render
 
 ```sh
-./build/AdditivePianoRender build/reference.wav
+./build/UprightRender build/reference.wav
 ```
 
 The renderer produces `build/reference.wav` and a matching

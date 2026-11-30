@@ -4,11 +4,11 @@
 
 #include "DSP/FeltPianoEngine.h"
 
-class AdditivePianoAudioProcessor final : public juce::AudioProcessor
+class UprightAudioProcessor final : public juce::AudioProcessor
 {
 public:
-    AdditivePianoAudioProcessor();
-    ~AdditivePianoAudioProcessor() override = default;
+    UprightAudioProcessor();
+    ~UprightAudioProcessor() override = default;
 
     void prepareToPlay (double sampleRate, int maximumExpectedSamplesPerBlock) override;
     void releaseResources() override;
@@ -42,8 +42,8 @@ private:
     void updateEngineParameters() noexcept;
     void handleMidiMessage (const juce::MidiMessage& message) noexcept;
 
-    additivepiano::FeltPianoEngine engine;
+    upright::FeltPianoEngine engine;
     juce::AudioProcessorValueTreeState parameterState;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AdditivePianoAudioProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (UprightAudioProcessor)
 };

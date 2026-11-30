@@ -4,11 +4,11 @@
 
 #include "PluginProcessor.h"
 
-class AdditivePianoAudioProcessorEditor final : public juce::AudioProcessorEditor
+class UprightAudioProcessorEditor final : public juce::AudioProcessorEditor
 {
 public:
-    explicit AdditivePianoAudioProcessorEditor (AdditivePianoAudioProcessor&);
-    ~AdditivePianoAudioProcessorEditor() override = default;
+    explicit UprightAudioProcessorEditor (UprightAudioProcessor&);
+    ~UprightAudioProcessorEditor() override = default;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -17,8 +17,8 @@ private:
     class PianoPage;
     class ControlsPage;
 
-    AdditivePianoAudioProcessor& ownerProcessor;
+    UprightAudioProcessor& ownerProcessor;
     juce::TabbedComponent tabs { juce::TabbedButtonBar::TabsAtTop };
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AdditivePianoAudioProcessorEditor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (UprightAudioProcessorEditor)
 };

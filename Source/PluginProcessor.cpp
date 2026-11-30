@@ -11,31 +11,31 @@ constexpr auto stereoParameter = "stereo";
 constexpr auto outputParameter = "output";
 } // namespace
 
-AdditivePianoAudioProcessor::AdditivePianoAudioProcessor()
+UprightAudioProcessor::UprightAudioProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       parameterState (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
 }
 
-void AdditivePianoAudioProcessor::prepareToPlay (double newSampleRate, int)
+void UprightAudioProcessor::prepareToPlay (double newSampleRate, int)
 {
     updateEngineParameters();
     engine.prepare (newSampleRate);
     updateEngineParameters();
 }
 
-void AdditivePianoAudioProcessor::releaseResources()
+void UprightAudioProcessor::releaseResources()
 {
     engine.allNotesOff (true);
 }
 
-bool AdditivePianoAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+bool UprightAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     return layouts.getMainInputChannelSet().isDisabled()
            && layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
 }
 
-void AdditivePianoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
+void UprightAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                                                 juce::MidiBuffer& midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
@@ -62,71 +62,71 @@ void AdditivePianoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer
     }
 }
 
-juce::AudioProcessorEditor* AdditivePianoAudioProcessor::createEditor()
+juce::AudioProcessorEditor* UprightAudioProcessor::createEditor()
 {
-    return new AdditivePianoAudioProcessorEditor (*this);
+    return new UprightAudioProcessorEditor (*this);
 }
 
-bool AdditivePianoAudioProcessor::hasEditor() const
+bool UprightAudioProcessor::hasEditor() const
 {
     return true;
 }
 
-const juce::String AdditivePianoAudioProcessor::getName() const
+const juce::String UprightAudioProcessor::getName() const
 {
     return JucePlugin_Name;
 }
 
-bool AdditivePianoAudioProcessor::acceptsMidi() const
+bool UprightAudioProcessor::acceptsMidi() const
 {
     return true;
 }
 
-bool AdditivePianoAudioProcessor::producesMidi() const
+bool UprightAudioProcessor::producesMidi() const
 {
     return false;
 }
 
-bool AdditivePianoAudioProcessor::isMidiEffect() const
+bool UprightAudioProcessor::isMidiEffect() const
 {
     return false;
 }
 
-double AdditivePianoAudioProcessor::getTailLengthSeconds() const
+double UprightAudioProcessor::getTailLengthSeconds() const
 {
     return 9.0;
 }
 
-int AdditivePianoAudioProcessor::getNumPrograms()
+int UprightAudioProcessor::getNumPrograms()
 {
     return 1;
 }
 
-int AdditivePianoAudioProcessor::getCurrentProgram()
+int UprightAudioProcessor::getCurrentProgram()
 {
     return 0;
 }
 
-void AdditivePianoAudioProcessor::setCurrentProgram (int)
+void UprightAudioProcessor::setCurrentProgram (int)
 {
 }
 
-const juce::String AdditivePianoAudioProcessor::getProgramName (int)
+const juce::String UprightAudioProcessor::getProgramName (int)
 {
     return "Felt Upright";
 }
 
-void AdditivePianoAudioProcessor::changeProgramName (int, const juce::String&)
+void UprightAudioProcessor::changeProgramName (int, const juce::String&)
 {
 }
 
-void AdditivePianoAudioProcessor::getStateInformation (juce::MemoryBlock& destinationData)
+void UprightAudioProcessor::getStateInformation (juce::MemoryBlock& destinationData)
 {
     if (auto xml = parameterState.copyState().createXml())
         copyXmlToBinary (*xml, destinationData);
 }
 
-void AdditivePianoAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+void UprightAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (parameterState.state.getType()))
@@ -134,19 +134,19 @@ void AdditivePianoAudioProcessor::setStateInformation (const void* data, int siz
 
 }
 
-juce::AudioProcessorValueTreeState& AdditivePianoAudioProcessor::getParameterState() noexcept
+juce::AudioProcessorValueTreeState& UprightAudioProcessor::getParameterState() noexcept
 {
     return parameterState;
 }
 
 const juce::AudioProcessorValueTreeState&
-AdditivePianoAudioProcessor::getParameterState() const noexcept
+UprightAudioProcessor::getParameterState() const noexcept
 {
     return parameterState;
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout
-AdditivePianoAudioProcessor::createParameterLayout()
+UprightAudioProcessor::createParameterLayout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     const juce::NormalisableRange<float> unitRange { 0.0f, 1.0f, 0.001f };
@@ -168,9 +168,9 @@ AdditivePianoAudioProcessor::createParameterLayout()
     return layout;
 }
 
-void AdditivePianoAudioProcessor::updateEngineParameters() noexcept
+void UprightAudioProcessor::updateEngineParameters() noexcept
 {
-    additivepiano::FeltPianoParameters values;
+    upright::FeltPianoParameters values;
     values.felt = parameterState.getRawParameterValue (feltParameter)->load();
     values.dynamics = parameterState.getRawParameterValue (dynamicsParameter)->load();
     values.mechanics = parameterState.getRawParameterValue (mechanicsParameter)->load();
@@ -180,7 +180,7 @@ void AdditivePianoAudioProcessor::updateEngineParameters() noexcept
     engine.setParameters (values);
 }
 
-void AdditivePianoAudioProcessor::handleMidiMessage (const juce::MidiMessage& message) noexcept
+void UprightAudioProcessor::handleMidiMessage (const juce::MidiMessage& message) noexcept
 {
     if (message.isNoteOn())
         engine.noteOn (message.getNoteNumber(), message.getFloatVelocity());
@@ -196,5 +196,5 @@ void AdditivePianoAudioProcessor::handleMidiMessage (const juce::MidiMessage& me
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
-    return new AdditivePianoAudioProcessor();
+    return new UprightAudioProcessor();
 }

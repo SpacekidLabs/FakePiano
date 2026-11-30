@@ -141,7 +141,7 @@ std::vector<Event> makeSympatheticProbeEvents (bool pedalUpReference)
     };
 }
 
-void applyEvent (additivepiano::FeltPianoEngine& engine, const Event& event)
+void applyEvent (upright::FeltPianoEngine& engine, const Event& event)
 {
     switch (event.type)
     {
@@ -236,7 +236,7 @@ int main (int argc, char** argv)
         }
         else
         {
-            std::cerr << "Usage: AdditivePianoRender [output.wav]"
+            std::cerr << "Usage: UprightRender [output.wav]"
                          " [--organic-probe|--range-probe|--sympathetic-probe]"
                          " [--pedal-up-reference] [--mechanics-off]\n";
             return 2;
@@ -248,7 +248,7 @@ int main (int argc, char** argv)
                             + static_cast<int> (renderSympatheticProbe);
     if (probeCount > 1 || (pedalUpReference && ! renderSympatheticProbe))
     {
-        std::cerr << "Usage: AdditivePianoRender [output.wav]"
+        std::cerr << "Usage: UprightRender [output.wav]"
                      " [--organic-probe|--range-probe|--sympathetic-probe]"
                      " [--pedal-up-reference] [--mechanics-off]\n";
         return 2;
@@ -261,13 +261,13 @@ int main (int argc, char** argv)
         disableMechanics = true;
 
     if (outputPath.isEmpty())
-        outputPath = renderOrganicProbe ? "additive_piano_organic_probe.wav"
-                     : renderRangeProbe ? "additive_piano_range_probe.wav"
+        outputPath = renderOrganicProbe ? "upright_organic_probe.wav"
+                     : renderRangeProbe ? "upright_range_probe.wav"
                      : renderSympatheticProbe
                          ? (pedalUpReference
-                                ? "additive_piano_sympathetic_pedal_up.wav"
-                                : "additive_piano_sympathetic_pedal_down.wav")
-                                        : "additive_piano_reference.wav";
+                                ? "upright_sympathetic_pedal_up.wav"
+                                : "upright_sympathetic_pedal_down.wav")
+                                        : "upright_reference.wav";
 
     const auto outputFile = juce::File::getCurrentWorkingDirectory().getChildFile (outputPath);
     if (! outputFile.getParentDirectory().createDirectory().wasOk())
@@ -285,7 +285,7 @@ int main (int argc, char** argv)
     juce::AudioBuffer<float> audio (2, sampleCount);
     audio.clear();
 
-    auto engine = std::make_unique<additivepiano::FeltPianoEngine>();
+    auto engine = std::make_unique<upright::FeltPianoEngine>();
     if (disableMechanics)
     {
         auto parameters = engine->getParameters();

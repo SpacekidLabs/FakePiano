@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Report measurable "digitality" fingerprints in Additive Piano probes.
+"""Report measurable "digitality" fingerprints in Upright probes.
 
 The expected inputs are the deterministic renders emitted by::
 
-    AdditivePianoRender output.wav --organic-probe
-    AdditivePianoRender output.wav --range-probe
+    UprightRender output.wav --organic-probe
+    UprightRender output.wav --range-probe
 
 The measurements are tuning diagnostics, not claims about universal acoustic-
 piano limits.  No quality gates are configured yet.  Baseline files can be
@@ -688,7 +688,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
             "Report repeatability, decay, late-spectrum, range-envelope, and "
-            "C7-onset diagnostics for Additive Piano tuning."
+            "C7-onset diagnostics for Upright tuning."
         )
     )
     parser.add_argument(
@@ -742,7 +742,7 @@ def main() -> None:
         parser.error(str(error))
         return
 
-    print("Additive Piano digitality tuning report")
+    print("Upright digitality tuning report")
     print_probe_header("Organic probe", organic_probe)
     print_probe_header("Range probe", range_probe)
     if baseline_organic_probe is not None:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Report the provisional v0.6 waveguide/hybrid perceptual gap.
 
-Expected inputs are the deterministic AdditivePianoRender ``--organic-probe``
+Expected inputs are the deterministic UprightRender ``--organic-probe``
 and ``--range-probe`` stereo float WAVs.  The target intervals in this file are
 internal design hypotheses derived from the v0.5 audit.  They are not acoustic-
 piano standards and are deliberately non-gating: a valid analysis always exits
@@ -696,7 +696,7 @@ def main() -> None:
         parser.error(str(error))
         return
 
-    print("Additive Piano v0.6 waveguide-readiness report")
+    print("Upright v0.6 waveguide-readiness report")
     print(
         f"Organic: {organic.path}  sampleRate={organic.sample_rate} "
         f"duration={len(organic.audio) / organic.sample_rate:.3f}s"

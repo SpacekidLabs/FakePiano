@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(AdditivePiano VERSION 0.6.0 LANGUAGES C CXX)
+project(Upright VERSION 0.6.0 LANGUAGES C CXX)
 
 include(CTest)
 
@@ -24,27 +24,27 @@ else()
         "-DJUCE_DIR=/absolute/path/to/JUCE")
 endif()
 
-add_library(AdditivePianoCore STATIC
+add_library(UprightCore STATIC
     Source/DSP/FeltPianoEngine.cpp
     Source/DSP/FeltPianoEngine.h
     Source/DSP/DeterministicRng.h)
 
-target_include_directories(AdditivePianoCore PUBLIC Source)
-target_compile_features(AdditivePianoCore PUBLIC cxx_std_20)
+target_include_directories(UprightCore PUBLIC Source)
+target_compile_features(UprightCore PUBLIC cxx_std_20)
 
 if(MSVC)
-    target_compile_options(AdditivePianoCore PRIVATE /W4)
+    target_compile_options(UprightCore PRIVATE /W4)
 else()
-    target_compile_options(AdditivePianoCore PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(UprightCore PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-juce_add_plugin(AdditivePiano
+juce_add_plugin(Upright
     COMPANY_NAME "Open Felt Lab"
-    BUNDLE_ID "com.openfeltlab.additivepiano"
-    PLUGIN_MANUFACTURER_CODE AdPn
-    PLUGIN_CODE FlPi
+    BUNDLE_ID "com.openfeltlab.upright"
+    PLUGIN_MANUFACTURER_CODE OFLb
+    PLUGIN_CODE Uprt
     FORMATS AU VST3
-    PRODUCT_NAME "Additive Piano"
+    PRODUCT_NAME "Upright"
     DESCRIPTION "A sample-free procedural felt piano"
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
@@ -53,57 +53,57 @@ juce_add_plugin(AdditivePiano
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_CATEGORIES Instrument Synth)
 
-juce_generate_juce_header(AdditivePiano)
+juce_generate_juce_header(Upright)
 
-target_sources(AdditivePiano PRIVATE
+target_sources(Upright PRIVATE
     Source/PluginEditor.cpp
     Source/PluginEditor.h
     Source/PluginProcessor.cpp
     Source/PluginProcessor.h)
 
-target_compile_definitions(AdditivePiano PUBLIC
+target_compile_definitions(Upright PUBLIC
     JUCE_REPORT_APP_USAGE=0
     JUCE_USE_CURL=0
     JUCE_WEB_BROWSER=0
     JUCE_VST3_CAN_REPLACE_VST2=0)
 
-target_link_libraries(AdditivePiano PRIVATE
-    AdditivePianoCore
+target_link_libraries(Upright PRIVATE
+    UprightCore
     juce::juce_audio_utils
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags)
 
 if(APPLE)
-    add_custom_command(TARGET AdditivePiano_VST3 POST_BUILD
+    add_custom_command(TARGET Upright_VST3 POST_BUILD
         COMMAND /usr/bin/codesign --force --deep --sign -
-                "$<TARGET_BUNDLE_DIR:AdditivePiano_VST3>"
-        COMMENT "Ad-hoc signing Additive Piano VST3 after manifest generation"
+                "$<TARGET_BUNDLE_DIR:Upright_VST3>"
+        COMMENT "Ad-hoc signing Upright VST3 after manifest generation"
         VERBATIM)
-    add_custom_command(TARGET AdditivePiano_AU POST_BUILD
+    add_custom_command(TARGET Upright_AU POST_BUILD
         COMMAND /usr/bin/codesign --force --deep --sign -
-                "$<TARGET_BUNDLE_DIR:AdditivePiano_AU>"
-        COMMENT "Ad-hoc signing Additive Piano AU"
+                "$<TARGET_BUNDLE_DIR:Upright_AU>"
+        COMMENT "Ad-hoc signing Upright AU"
         VERBATIM)
 endif()
 
-add_executable(AdditivePianoRender
+add_executable(UprightRender
     Tools/OfflineRenderer.cpp)
-target_link_libraries(AdditivePianoRender PRIVATE
-    AdditivePianoCore
+target_link_libraries(UprightRender PRIVATE
+    UprightCore
     juce::juce_audio_formats
     juce::juce_audio_basics
     juce::juce_core
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags)
 
-add_executable(AdditivePianoBenchmark
+add_executable(UprightBenchmark
     Tools/EngineBenchmark.cpp)
-target_link_libraries(AdditivePianoBenchmark PRIVATE AdditivePianoCore)
+target_link_libraries(UprightBenchmark PRIVATE UprightCore)
 
 if(BUILD_TESTING)
-    add_executable(AdditivePianoTests
+    add_executable(UprightTests
         Tests/EngineTests.cpp)
-    target_link_libraries(AdditivePianoTests PRIVATE AdditivePianoCore)
-    add_test(NAME AdditivePianoEngineTests COMMAND AdditivePianoTests)
+    target_link_libraries(UprightTests PRIVATE UprightCore)
+    add_test(NAME UprightEngineTests COMMAND UprightTests)
 endif()

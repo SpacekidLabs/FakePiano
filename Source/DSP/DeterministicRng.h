@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace additivepiano
+namespace upright
 {
 inline std::uint64_t mixBits (std::uint64_t value) noexcept
 {
@@ -55,4 +55,4 @@ public:
 private:
     std::uint64_t state;
 };
-} // namespace additivepiano
+} // namespace upright

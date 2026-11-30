@@ -4,7 +4,7 @@
 #include <cmath>
 #include <limits>
 
-namespace additivepiano
+namespace upright
 {
 namespace
 {
@@ -2241,4 +2241,4 @@ float FeltPianoEngine::interpolateAnchors (const std::array<float, 4>& anchors,
            + fraction * (anchors[static_cast<std::size_t> (lower + 1)]
                          - anchors[static_cast<std::size_t> (lower)]);
 }
-} // namespace additivepiano
+} // namespace upright
