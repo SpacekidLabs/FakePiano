@@ -48,7 +48,7 @@ else()
 endif()
 
 juce_add_plugin(Upright
-    COMPANY_NAME "Open Felt Lab"
+    COMPANY_NAME "SpaceKidLabs"
     BUNDLE_ID "com.openfeltlab.upright"
     PLUGIN_MANUFACTURER_CODE OFLb
     PLUGIN_CODE Uprt
