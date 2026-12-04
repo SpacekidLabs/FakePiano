@@ -1,6 +1,7 @@
 #include "FeltPianoEngine.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -97,6 +98,273 @@ float allpassPhase (float coefficient, float omega) noexcept
     return phase;
 }
 
+// Phase of the second-order allpass (a2 + a1 z^-1 + z^-2) / (1 + a1 z^-1 + a2 z^-2)
+// with poles r e^{+-j theta}, unwrapped: 0 at DC, falling to -4 pi at Nyquist.
+double biquadAllpassPhase (double theta, double radius, double omega) noexcept
+{
+    const auto below = std::atan2 (-radius * std::sin (theta - omega),
+                                   1.0 - radius * std::cos (theta - omega));
+    const auto above = std::atan2 (radius * std::sin (theta + omega),
+                                   1.0 - radius * std::cos (theta + omega));
+    return -2.0 * omega - 2.0 * (below + above);
+}
+
+// Low-bass dispersion: four second-order allpass sections whose poles sit
+// among the partials they stretch (after Abel, Valimaki & Smith, "Robust,
+// efficient design of allpass filters for dispersive string sound
+// synthesis", 2010). A cascade of identical first-order sections has at most
+// pi of phase per section and spends most of it far above the partials that
+// matter, so it cannot follow B k^2 out to the 20th-35th partial of a
+// 65-160 Hz string; these sections place 2 pi each inside that band.
+//
+// The poles are fitted by a few Levenberg-Marquardt steps to the loop phase
+// of partials 1..bassDispersionFitPartials of a stiff string with the key's
+// inharmonicity, with the fundamental anchored (the integer delay and tuning
+// allpass close the loop at f0 exactly afterwards). The start point is the
+// fit for B = 1.4e-4 at 65 Hz / 48 kHz, written per section as the pole
+// frequency and the pole bandwidth in units of f0; the fit then converges in a
+// handful of steps for any bass B, f0 and sample rate.
+constexpr int bassDispersionSections = 4;
+constexpr int bassDispersionFitPartials = 34;
+constexpr float bassDispersionMaximumHz = 160.0f;
+constexpr std::array<double, bassDispersionSections> bassDispersionStartFrequency {
+    2.2881, 7.3737, 13.3411, 20.8977
+};
+constexpr std::array<double, bassDispersionSections> bassDispersionStartBandwidth {
+    4.6288, 4.3583, 4.3859, 5.0428
+};
+
+struct BassDispersionDesign
+{
+    std::array<float, bassDispersionSections> a1 {};
+    std::array<float, bassDispersionSections> a2 {};
+    std::array<double, bassDispersionSections> theta {};
+    std::array<double, bassDispersionSections> radius {};
+    bool valid = false;
+};
+
+BassDispersionDesign designBassDispersion (double fundamental, double inharmonicity,
+                                           double sampleRate) noexcept
+{
+    constexpr int parameterCount = 2 * bassDispersionSections;
+    constexpr int residualCount = bassDispersionFitPartials - 1;
+    constexpr double twoPiDouble = 6.283185307179586476925;
+    BassDispersionDesign design;
+
+    const auto omega0 = twoPiDouble * fundamental / sampleRate;
+    // Each partial's frequency and its e^{-j omega}, e^{-2j omega}, so a
+    // section's phase there costs one atan2.
+    std::array<double, bassDispersionFitPartials> omegas {};
+    std::array<std::array<double, 4>, bassDispersionFitPartials> phasors {};
+    for (int partial = 1; partial <= bassDispersionFitPartials; ++partial)
+    {
+        const auto k = static_cast<double> (partial);
+        const auto index = static_cast<std::size_t> (partial - 1);
+        omegas[index] = k * omega0 * std::sqrt (1.0 + inharmonicity * k * k);
+        phasors[index] = { std::cos (omegas[index]), std::sin (omegas[index]),
+                           std::cos (2.0 * omegas[index]), std::sin (2.0 * omegas[index]) };
+    }
+    // The fitted band has to sit well below Nyquist.
+    if (! (omegas.back() < 0.80 * 3.141592653589793) || omega0 <= 0.0)
+        return design;
+
+    // Parameters: pole angle, log (1 - pole radius) per section.
+    std::array<double, parameterCount> parameters {};
+    for (int section = 0; section < bassDispersionSections; ++section)
+    {
+        const auto index = static_cast<std::size_t> (section);
+        parameters[2 * index] = bassDispersionStartFrequency[index] * omega0;
+        parameters[2 * index + 1] = std::log (
+            1.0 - std::exp (-bassDispersionStartBandwidth[index] * omega0));
+    }
+
+    const auto residuals = [&omegas, &phasors] (const std::array<double, parameterCount>& p,
+                                                std::array<double, residualCount>& out) noexcept
+    {
+        std::array<double, bassDispersionSections> a1 {};
+        std::array<double, bassDispersionSections> a2 {};
+        for (int section = 0; section < bassDispersionSections; ++section)
+        {
+            const auto index = static_cast<std::size_t> (section);
+            const auto radius = 1.0 - std::exp (p[2 * index + 1]);
+            a1[index] = -2.0 * radius * std::cos (p[2 * index]);
+            a2[index] = radius * radius;
+        }
+        // Phase lag of the cascade at a partial: each section's denominator
+        // 1 + a1 e^{-j w} + a2 e^{-2j w} stays in the right half plane's
+        // argument range (-pi, pi), so its phase needs no unwrapping.
+        const auto lag = [&] (int partialIndex) noexcept
+        {
+            const auto& phasor = phasors[static_cast<std::size_t> (partialIndex)];
+            auto value = 0.0;
+            for (int section = 0; section < bassDispersionSections; ++section)
+            {
+                const auto index = static_cast<std::size_t> (section);
+                const auto real = 1.0 + a1[index] * phasor[0] + a2[index] * phasor[2];
+                const auto imaginary = -(a1[index] * phasor[1] + a2[index] * phasor[3]);
+                value += 2.0 * omegas[static_cast<std::size_t> (partialIndex)]
+                         + 2.0 * std::atan2 (imaginary, real);
+            }
+            return value;
+        };
+        // A pure delay closes the loop at the fundamental; what remains is
+        // the stretch error of every other partial, in periods of that partial.
+        const auto delay = (twoPiDouble - lag (0)) / omegas[0];
+        auto cost = 0.0;
+        for (int partial = 2; partial <= bassDispersionFitPartials; ++partial)
+        {
+            const auto omega = omegas[static_cast<std::size_t> (partial - 1)];
+            const auto target = twoPiDouble * static_cast<double> (partial);
+            const auto error = (delay * omega + lag (partial - 1) - target) / target;
+            out[static_cast<std::size_t> (partial - 2)] = error;
+            cost += error * error;
+        }
+        return cost;
+    };
+
+    std::array<double, residualCount> residual {};
+    std::array<double, residualCount> trialResidual {};
+    std::array<std::array<double, residualCount>, parameterCount> jacobian {};
+    auto cost = residuals (parameters, residual);
+    auto damping = 1.0e-2;
+    for (int iteration = 0; iteration < 8; ++iteration)
+    {
+        constexpr double step = 1.0e-4;
+        for (int column = 0; column < parameterCount; ++column)
+        {
+            auto shifted = parameters;
+            shifted[static_cast<std::size_t> (column)] += step;
+            residuals (shifted, trialResidual);
+            for (int row = 0; row < residualCount; ++row)
+                jacobian[static_cast<std::size_t> (column)][static_cast<std::size_t> (row)]
+                    = (trialResidual[static_cast<std::size_t> (row)]
+                       - residual[static_cast<std::size_t> (row)])
+                      / step;
+        }
+
+        std::array<std::array<double, parameterCount>, parameterCount> normal {};
+        std::array<double, parameterCount> gradient {};
+        for (int a = 0; a < parameterCount; ++a)
+        {
+            const auto& columnA = jacobian[static_cast<std::size_t> (a)];
+            for (int b = 0; b < parameterCount; ++b)
+            {
+                const auto& columnB = jacobian[static_cast<std::size_t> (b)];
+                auto sum = 0.0;
+                for (int row = 0; row < residualCount; ++row)
+                    sum += columnA[static_cast<std::size_t> (row)]
+                           * columnB[static_cast<std::size_t> (row)];
+                normal[static_cast<std::size_t> (a)][static_cast<std::size_t> (b)] = sum;
+            }
+            auto sum = 0.0;
+            for (int row = 0; row < residualCount; ++row)
+                sum += columnA[static_cast<std::size_t> (row)]
+                       * residual[static_cast<std::size_t> (row)];
+            gradient[static_cast<std::size_t> (a)] = -sum;
+        }
+
+        auto improved = false;
+        for (int attempt = 0; attempt < 6 && ! improved; ++attempt)
+        {
+            // Solve (N + damping diag N) x = g by Gaussian elimination.
+            auto system = normal;
+            auto solution = gradient;
+            for (int a = 0; a < parameterCount; ++a)
+                system[static_cast<std::size_t> (a)][static_cast<std::size_t> (a)]
+                    *= 1.0 + damping;
+            auto singular = false;
+            for (int pivot = 0; pivot < parameterCount && ! singular; ++pivot)
+            {
+                auto best = pivot;
+                for (int row = pivot + 1; row < parameterCount; ++row)
+                    if (std::abs (system[static_cast<std::size_t> (row)][static_cast<std::size_t> (pivot)])
+                        > std::abs (system[static_cast<std::size_t> (best)][static_cast<std::size_t> (pivot)]))
+                        best = row;
+                std::swap (system[static_cast<std::size_t> (pivot)],
+                           system[static_cast<std::size_t> (best)]);
+                std::swap (solution[static_cast<std::size_t> (pivot)],
+                           solution[static_cast<std::size_t> (best)]);
+                const auto diagonal = system[static_cast<std::size_t> (pivot)][static_cast<std::size_t> (pivot)];
+                if (std::abs (diagonal) < 1.0e-300)
+                {
+                    singular = true;
+                    break;
+                }
+                for (int row = pivot + 1; row < parameterCount; ++row)
+                {
+                    const auto factor = system[static_cast<std::size_t> (row)][static_cast<std::size_t> (pivot)]
+                                        / diagonal;
+                    for (int column = pivot; column < parameterCount; ++column)
+                        system[static_cast<std::size_t> (row)][static_cast<std::size_t> (column)]
+                            -= factor * system[static_cast<std::size_t> (pivot)][static_cast<std::size_t> (column)];
+                    solution[static_cast<std::size_t> (row)]
+                        -= factor * solution[static_cast<std::size_t> (pivot)];
+                }
+            }
+            if (singular)
+            {
+                damping *= 10.0;
+                continue;
+            }
+            for (int row = parameterCount - 1; row >= 0; --row)
+            {
+                auto sum = solution[static_cast<std::size_t> (row)];
+                for (int column = row + 1; column < parameterCount; ++column)
+                    sum -= system[static_cast<std::size_t> (row)][static_cast<std::size_t> (column)]
+                           * solution[static_cast<std::size_t> (column)];
+                solution[static_cast<std::size_t> (row)]
+                    = sum / system[static_cast<std::size_t> (row)][static_cast<std::size_t> (row)];
+            }
+
+            auto trial = parameters;
+            for (int a = 0; a < parameterCount; ++a)
+                trial[static_cast<std::size_t> (a)] += solution[static_cast<std::size_t> (a)];
+            auto usable = true;
+            for (int section = 0; section < bassDispersionSections; ++section)
+            {
+                const auto index = static_cast<std::size_t> (2 * section);
+                usable = usable && std::isfinite (trial[index]) && std::isfinite (trial[index + 1])
+                         && trial[index] > 0.0 && trial[index] < 3.0
+                         && trial[index + 1] < std::log (0.5) && trial[index + 1] > std::log (1.0e-4);
+            }
+            const auto trialCost = usable ? residuals (trial, trialResidual)
+                                          : std::numeric_limits<double>::max();
+            if (trialCost < cost)
+            {
+                const auto gain = (cost - trialCost) / std::max (cost, 1.0e-30);
+                parameters = trial;
+                residual = trialResidual;
+                cost = trialCost;
+                damping = std::max (1.0e-6, damping * 0.3);
+                improved = true;
+                if (gain < 1.0e-4)
+                    iteration = 8;
+            }
+            else
+            {
+                damping *= 10.0;
+            }
+        }
+        if (! improved)
+            break;
+    }
+
+    for (int section = 0; section < bassDispersionSections; ++section)
+    {
+        const auto index = static_cast<std::size_t> (section);
+        const auto theta = parameters[2 * index];
+        const auto radius = 1.0 - std::exp (parameters[2 * index + 1]);
+        if (! std::isfinite (theta) || ! std::isfinite (radius))
+            return design;
+        design.theta[index] = theta;
+        design.radius[index] = radius;
+        design.a1[index] = static_cast<float> (-2.0 * radius * std::cos (theta));
+        design.a2[index] = static_cast<float> (radius * radius);
+    }
+    design.valid = true;
+    return design;
+}
+
 float onePoleMagnitude (float pole, float omega) noexcept
 {
     const auto denominator = std::sqrt (1.0f + pole * pole
@@ -158,6 +426,25 @@ void FeltPianoEngine::FirstOrderAllpass::clear() noexcept
     outputState = 0.0f;
 }
 
+float FeltPianoEngine::SecondOrderAllpass::process (float input) noexcept
+{
+    auto output = a2 * (input - output2) + a1 * (input1 - output1) + input2;
+    output = std::abs (output) < 1.0e-20f ? 0.0f : output;
+    input2 = input1;
+    input1 = input;
+    output2 = output1;
+    output1 = output;
+    return output;
+}
+
+void FeltPianoEngine::SecondOrderAllpass::clear() noexcept
+{
+    input1 = 0.0f;
+    input2 = 0.0f;
+    output1 = 0.0f;
+    output2 = 0.0f;
+}
+
 float FeltPianoEngine::WaveguideString::readIncoming() noexcept
 {
     auto value = primingSamples > 0
@@ -166,6 +453,8 @@ float FeltPianoEngine::WaveguideString::readIncoming() noexcept
     value = tuning.process (value);
     for (int section = 0; section < dispersionSectionCount; ++section)
         value = dispersion[static_cast<std::size_t> (section)].process (value);
+    for (int section = 0; section < bassDispersionCount; ++section)
+        value = bassDispersion[static_cast<std::size_t> (section)].process (value);
     incoming = -value; // The folded nut reflection supplies the second sign.
     return incoming;
 }
@@ -186,6 +475,8 @@ void FeltPianoEngine::WaveguideString::clear() noexcept
     primingSamples = delaySamples;
     tuning.clear();
     for (auto& section : dispersion)
+        section.clear();
+    for (auto& section : bassDispersion)
         section.clear();
     lossState = 0.0f;
     incoming = 0.0f;
@@ -1680,6 +1971,9 @@ void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
         return nullptr;
     };
 
+    BassDispersionDesign keyBassDesign;
+    const BassDispersionDesign noBassDesign;
+    auto keyBassDesignDone = false;
     for (int stringIndex = 0; stringIndex < key.stringCount; ++stringIndex)
     {
         const auto* fundamental = findMode (1, stringIndex);
@@ -1774,12 +2068,62 @@ void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
         const auto maximumIntegerDelay = std::clamp (
             static_cast<int> (std::floor (period)),
             2, maximumWaveguideDelaySamples - 1);
+        // Below bassDispersionMaximumHz the loop gets fitted second-order
+        // dispersion sections (see designBassDispersion), aimed at the B its
+        // own modes carry, so the 20th-35th partials keep their stretch.
+        static_assert (bassDispersionBiquadCount == bassDispersionSections);
+        // One design serves all strings of the key: their unison detuning is
+        // a few cents, and each string's own delay and tuning close its f0.
+        if (! keyBassDesignDone && targetModeCount >= 3
+            && string.frequency < bassDispersionMaximumHz)
+        {
+            keyBassDesignDone = true;
+            // B from the highest partial that shares the fundamental's
+            // unison split: partials played by fewer strings sit at the
+            // un-split frequency and would bias it.
+            const auto* splitMode = targetModes[1];
+            for (int targetIndex = 1; targetIndex < targetModeCount; ++targetIndex)
+            {
+                const auto* mode = targetModes[static_cast<std::size_t> (targetIndex)];
+                if (mode->stringCount == fundamental->stringCount)
+                    splitMode = mode;
+            }
+            const auto upperPartial = static_cast<double> (splitMode->partial);
+            const auto ratio = static_cast<double> (splitMode->frequency)
+                               / (upperPartial * static_cast<double> (fundamental->frequency));
+            const auto ratioSquared = ratio * ratio;
+            const auto inharmonicity = std::clamp (
+                (ratioSquared - 1.0) / std::max (1.0, upperPartial * upperPartial - ratioSquared),
+                2.0e-5, 1.0e-3);
+            keyBassDesign = designBassDispersion (static_cast<double> (fundamental->frequency),
+                                                  inharmonicity, sampleRate);
+        }
+        const auto& bassDesign = string.frequency < bassDispersionMaximumHz
+                                     ? keyBassDesign
+                                     : noBassDesign;
+        const auto bassDispersionPhase = [&bassDesign] (float omega) noexcept
+        {
+            if (! bassDesign.valid)
+                return 0.0f;
+            auto phase = 0.0;
+            for (int section = 0; section < bassDispersionSections; ++section)
+                phase += biquadAllpassPhase (bassDesign.theta[static_cast<std::size_t> (section)],
+                                             bassDesign.radius[static_cast<std::size_t> (section)],
+                                             static_cast<double> (omega));
+            return static_cast<float> (phase);
+        };
+        std::array<float, 16> bassTargetPhase {};
+        for (int targetIndex = 0; targetIndex < targetModeCount; ++targetIndex)
+            bassTargetPhase[static_cast<std::size_t> (targetIndex)] = bassDispersionPhase (
+                twoPi * targetModes[static_cast<std::size_t> (targetIndex)]->frequency
+                / sampleRateFloat);
+        const auto bassFundamentalPhase = bassDispersionPhase (
+            twoPi * fundamental->frequency / sampleRateFloat);
+
         // Tenor and mid loops need several first-order allpass sections to
-        // reach the measured stretch of their partials. In the low bass a
-        // cascade of identical first-order sections cannot follow B k^2 out
-        // to the 20th-40th partial at all, and the extra sections cost CPU
-        // for nothing, so it keeps two.
-        const auto sectionCount = targetModeCount < 3 ? 0
+        // reach the measured stretch of their partials. Where the bass design
+        // does not apply (very low sample rates) a low loop keeps two.
+        const auto sectionCount = targetModeCount < 3 || bassDesign.valid ? 0
                                   : period >= 300.0f  ? 2
                                   : period >= 40.0f   ? waveguideDispersionSectionCount
                                   : period >= 20.0f   ? 4
@@ -1790,7 +2134,12 @@ void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
         auto bestTuning = 0.0f;
         auto bestDispersion = 0.0f;
         auto bestScore = std::numeric_limits<float>::max();
-        const auto minimumIntegerDelay = std::max (2, maximumIntegerDelay - 48);
+        // The bass sections delay the fundamental by a sizeable share of the
+        // period, which the integer delay gives back.
+        const auto bassFundamentalDelay = static_cast<int> (std::ceil (
+            -bassFundamentalPhase * sampleRateFloat
+            / (twoPi * std::max (20.0f, fundamental->frequency))));
+        const auto minimumIntegerDelay = std::max (2, maximumIntegerDelay - 48 - bassFundamentalDelay);
         // A coarse pass over the dispersion coefficient, then a fine pass
         // around the best one: many identical sections magnify small steps.
         const auto coarseSteps = sectionCount == 0 ? 1 : 19;
@@ -1816,6 +2165,7 @@ void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
             const auto budget = (twoPi
                                  + static_cast<float> (sectionCount)
                                        * allpassPhase (dispersionCoefficient, budgetOmega)
+                                 + bassFundamentalPhase
                                  + onePolePhase (string.naturalLossPole, budgetOmega))
                                 / budgetOmega;
             const auto firstDelay = std::clamp (static_cast<int> (std::floor (budget)) - 4,
@@ -1837,6 +2187,7 @@ void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
                           + static_cast<float> (sectionCount)
                                 * allpassPhase (dispersionCoefficient,
                                                 fundamentalOmega)
+                          + bassFundamentalPhase
                           + onePolePhase (string.naturalLossPole,
                                           fundamentalOmega);
                     if (fundamentalPhase + twoPi < 0.0f)
@@ -1855,6 +2206,7 @@ void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
                                        + allpassPhase (tuningCoefficient, omega)
                                        + static_cast<float> (sectionCount)
                                              * allpassPhase (dispersionCoefficient, omega)
+                                       + bassTargetPhase[static_cast<std::size_t> (targetIndex)]
                                        + onePolePhase (string.naturalLossPole, omega);
                     const auto phaseError = phase
                                             + twoPi
@@ -1883,6 +2235,13 @@ void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
                 = section < sectionCount
                       ? std::clamp (bestDispersion, -0.90f, 0.90f)
                       : 0.0f;
+        string.bassDispersionCount = bassDesign.valid ? bassDispersionSections : 0;
+        for (int section = 0; section < bassDispersionSections; ++section)
+        {
+            auto& biquad = string.bassDispersion[static_cast<std::size_t> (section)];
+            biquad.a1 = bassDesign.valid ? bassDesign.a1[static_cast<std::size_t> (section)] : 0.0f;
+            biquad.a2 = bassDesign.valid ? bassDesign.a2[static_cast<std::size_t> (section)] : 0.0f;
+        }
         string.clear();
     }
 

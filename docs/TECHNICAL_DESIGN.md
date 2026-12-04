@@ -82,7 +82,8 @@ folded digital waveguide with this round-trip topology:
 ```text
 integer delay
   -> fractional-delay tuning allpass
-  -> zero to six first-order dispersion allpasses
+  -> zero to six first-order dispersion allpasses, or (below 160 Hz)
+     four fitted second-order dispersion allpasses
   -> folded-nut sign inversion
   -> passive unison mixer
   -> one-pole frequency-dependent loss and sub-unity loop gain
@@ -109,11 +110,33 @@ pass, the integer delay only over the few values the phase budget at f0 allows
 receives the strongest phase-error weight; the other targets share equal weight.
 
 Six dispersion sections are used for periods of 40-300 samples, four from 20,
-two from 10 (and in the low bass, below about 160 Hz), one from 6, and none in
-loops too short for a useful section. A cascade of identical first-order
-sections cannot follow `B p^2` out to the 20th-40th partial of a low bass
-string, so the bass measures about 0.5e-4 instead of the target; more sections
-did not help there and cost CPU.
+two from 10 (and in loops of 300 samples or more that the bass design below
+does not cover), one from 6, and none in loops too short for a useful section.
+
+Strings below 160 Hz (MIDI 36-51) use four second-order allpass sections
+instead, after Abel, Välimäki & Smith ("Robust, efficient design of allpass
+filters for dispersive string sound synthesis", 2010). A stable allpass has
+positive group delay and at most pi of phase per order, and a stiff bass
+string needs about 6 x 2 pi of excess phase between f0 and its 34th partial
+(about 2 pi per biquad, independent of f0, since the stretch depends on p
+alone). Identical first-order sections spend that phase near Nyquist, so they
+levelled off near the 25th partial (the bass measured B about 0.5e-4). The
+biquads put their poles among the partials instead (about 2.3, 7.4, 13.3 and
+20.9 f0 for B = 1.4e-4). The poles are fitted when the key's waveguides are
+configured: B is read from the key's own modes (the highest partial in the
+fundamental's unison family), then a few Levenberg-Marquardt steps on the four
+pole angles and radii minimise the loop phase error of partials 2-34, with the
+fundamental anchored and the start point a normalised fit for B = 1.4e-4. One
+fit serves all strings of a key; the integer delay (whose search window grows
+by the biquads' 60-125 samples of delay at f0) and tuning allpass then close
+each string's fundamental exactly. Partials 1-20 land within a few cents of
+`p f0 sqrt(1 + B p^2)`. The fit runs only when the fitted band lies below
+0.4 fs (not at very low sample rates, which keep the first-order rule). The
+bass now measures B 1.2-1.5e-4 at C2-C3 against 1.1-1.5e-4 on the Iowa
+Steinway (C2-B2 median 1.31e-4 against 1.26e-4); C#3-D#3 follow the model's
+rise above C3 to 1.4-2.0e-4, and E3 up, still on first-order sections, measure
+1.0-1.2e-4. The four biquads cost about 4 % in `FakePianoBenchmark`; the fit
+makes reconfiguring a bass key cheaper than the old coefficient search.
 
 Natural and damped loop loss each combine a scalar gain with a one-pole filter.
 The natural fit anchors the fundamental and a frequency of max(3.5 kHz, 6 f0) on

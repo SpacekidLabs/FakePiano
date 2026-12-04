@@ -81,6 +81,7 @@ private:
     static constexpr int maximumPrimaryStrings = 3;
     static constexpr int maximumWaveguideDelaySamples = 4096;
     static constexpr int waveguideDispersionSectionCount = 6;
+    static constexpr int bassDispersionBiquadCount = 4;
     static constexpr int maximumHammerCombDelaySamples = 512;
     static constexpr int hammerContactSlotsPerKey = 2;
     static constexpr int transientSlotsPerKey = 4;
@@ -144,10 +145,24 @@ private:
         void clear() noexcept;
     };
 
+    struct SecondOrderAllpass
+    {
+        float a1 = 0.0f;
+        float a2 = 0.0f;
+        float input1 = 0.0f;
+        float input2 = 0.0f;
+        float output1 = 0.0f;
+        float output2 = 0.0f;
+
+        [[nodiscard]] float process (float input) noexcept;
+        void clear() noexcept;
+    };
+
     struct WaveguideString
     {
         std::array<float, maximumWaveguideDelaySamples> delayLine {};
         std::array<FirstOrderAllpass, waveguideDispersionSectionCount> dispersion {};
+        std::array<SecondOrderAllpass, bassDispersionBiquadCount> bassDispersion {};
         FirstOrderAllpass tuning {};
         float frequency = 440.0f;
         float subtleFrequency = 440.0f;
@@ -170,6 +185,7 @@ private:
         int writeIndex = 0;
         int primingSamples = 2;
         int dispersionSectionCount = 0;
+        int bassDispersionCount = 0;
         int damperOrder = 0;
         int dampingDelaySamples = 0;
 
