@@ -1013,6 +1013,82 @@ void testEveryHeldNoteDecays (TestContext& context)
 }
 } // namespace
 
+// MTS-ESP: a key given a frequency on note-on sounds at that frequency, and
+// goes back to equal temperament when the next strike brings none.
+void testRetunedKeys (TestContext& context)
+{
+    constexpr double rate = 48000.0;
+    struct Case { int note; double frequency; bool restrikeWhileRinging; };
+    constexpr std::array<Case, 5> cases { {
+        { 60, 261.6256 * 1.0285, false },  // a quarter tone up
+        { 60, 220.0, false },              // three semitones down
+        { 40, 72.0, false },               // wound bass, dispersion path
+        { 84, 1180.0, false },
+        { 60, 300.0, true },               // retuned while the old pitch rings
+    } };
+    for (const auto& test : cases)
+    {
+        fakepiano::FeltPianoParameters parameters;
+        parameters.imperfection = 0.0f;
+        parameters.mechanics = 0.0f;
+        auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
+        engine->setParameters (parameters);
+        engine->prepare (rate);
+        if (test.restrikeWhileRinging)
+        {
+            engine->noteOn (test.note, 0.72f);
+            for (int sample = 0; sample < 4800; ++sample)
+                (void) engine->processSample();
+        }
+        engine->noteOn (test.note, 0.72f, static_cast<float> (test.frequency));
+
+        std::vector<fakepiano::StereoSample> rendered;
+        bool finite = true;
+        for (int sample = 0; sample < static_cast<int> (0.42 * rate); ++sample)
+        {
+            const auto output = engine->processSample();
+            finite = finite && std::isfinite (output.left) && std::isfinite (output.right);
+            rendered.push_back (output);
+        }
+        const auto measured = estimateFundamentalByCorrelation (
+            rendered, rate, test.frequency,
+            static_cast<int> (0.16 * rate), static_cast<int> (0.40 * rate));
+        const auto cents = 1200.0 * std::log2 (measured / test.frequency);
+        context.expect (finite, "retuned key stays finite");
+        context.expect (std::abs (cents) < 20.0,
+                        "retuned key sounds at the given pitch (note="
+                            + std::to_string (test.note) + ", hz="
+                            + std::to_string (test.frequency) + ", cents="
+                            + std::to_string (cents) + ")");
+    }
+
+    // Back to equal temperament: the same render as a key never retuned.
+    auto render = [] (bool retuneFirst)
+    {
+        auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
+        engine->prepare (rate);
+        if (retuneFirst)
+        {
+            engine->noteOn (60, 0.7f, 300.0f);
+            engine->allNotesOff (true);
+        }
+        engine->reset();
+        engine->noteOn (60, 0.7f);
+        std::vector<float> out;
+        for (int sample = 0; sample < 9600; ++sample)
+            out.push_back (engine->processSample().left);
+        return out;
+    };
+    const auto plain = render (false);
+    const auto restored = render (true);
+    double difference = 0.0;
+    for (std::size_t index = 0; index < plain.size(); ++index)
+        difference = std::max (difference, static_cast<double> (std::abs (plain[index] - restored[index])));
+    context.expect (difference < 1.0e-4,
+                    "a key retuned and then played without a frequency is back in equal temperament (diff="
+                        + std::to_string (difference) + ")");
+}
+
 int main()
 {
     TestContext context;
@@ -1038,6 +1114,7 @@ int main()
     testRealismExtremesStress (context);
     testRealismChangeAppliesOnNextStrike (context);
     testEveryHeldNoteDecays (context);
+    testRetunedKeys (context);
 
     if (context.failures != 0)
     {

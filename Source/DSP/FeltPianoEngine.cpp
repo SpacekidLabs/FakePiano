@@ -1158,10 +1158,14 @@ const FeltPianoParameters& FeltPianoEngine::getParameters() const noexcept
     return parameters;
 }
 
-void FeltPianoEngine::noteOn (int midiNote, float velocity) noexcept
+void FeltPianoEngine::noteOn (int midiNote, float velocity, float frequency) noexcept
 {
     if (! prepared || midiNote < minimumMidiNote || midiNote > maximumMidiNote)
         return;
+
+    if (velocity > 0.0f)
+        retuneKey (keys[static_cast<std::size_t> (midiNote - minimumMidiNote)],
+                   frequency > 0.0f ? frequency : midiNoteToFrequency (midiNote));
 
     velocity = clamp01 (velocity);
     if (velocity <= 0.0f)
@@ -1218,6 +1222,36 @@ void FeltPianoEngine::noteOn (int midiNote, float velocity) noexcept
     const auto delay = static_cast<int> (std::max (0.0f, delayMs) * 0.001f
                                          * static_cast<float> (sampleRate));
     launchTransient (key, TransientType::keyBed, texture, variation, delay);
+}
+
+bool FeltPianoEngine::tuneIdleKey (int midiNote, float frequency) noexcept
+{
+    if (! prepared || midiNote < minimumMidiNote || midiNote > maximumMidiNote)
+        return false;
+    auto& key = keys[static_cast<std::size_t> (midiNote - minimumMidiNote)];
+    if (key.active)
+        return false;
+    return retuneKey (key, frequency > 0.0f ? frequency : midiNoteToFrequency (midiNote));
+}
+
+bool FeltPianoEngine::retuneKey (PianoKey& key, float frequency) noexcept
+{
+    frequency = std::clamp (frequency, 8.0f, 0.45f * static_cast<float> (sampleRate));
+    // Below a hundredth of a cent the key keeps its strings.
+    if (std::abs (frequency / key.tunedFrequency - 1.0f) < 6.0e-6f)
+        return false;
+
+    // A ringing loop can't be re-strung without a splice; the new strike
+    // starts from silence, like a stolen key.
+    if (key.active)
+        key.clearAudioState();
+    key.tunedFrequency = frequency;
+    configureKeyModes (key);
+    applyImperfectionToKeyModes (key, true);
+    applyImperfectionToWaveguides (key, true);
+    key.organicStale = false;
+    configureSympatheticString (key.midiNote - minimumMidiNote, frequency);
+    return true;
 }
 
 void FeltPianoEngine::noteOff (int midiNote) noexcept
@@ -1730,6 +1764,7 @@ bool FeltPianoEngine::isPrepared() const noexcept
 void FeltPianoEngine::initialiseKeyPersonality (PianoKey& key, int midiNote) noexcept
 {
     key.midiNote = midiNote;
+    key.tunedFrequency = midiNoteToFrequency (midiNote);
     key.keySeed = hashValues (patchSeed, static_cast<std::uint64_t> (midiNote));
     key.pitchPersonality = hashToSignedFloat (key.keySeed, 1);
     key.decayPersonality = hashToSignedFloat (key.keySeed, 2);
@@ -1761,7 +1796,7 @@ void FeltPianoEngine::configureKeyModes (PianoKey& key) noexcept
     const auto baseInharmonicity = bassInharmonicity
                                    * std::exp (inharmonicityRisePerSemitone
                                                * std::max (0.0f, static_cast<float> (key.midiNote - 48)));
-    const auto nominalFundamental = midiNoteToFrequency (key.midiNote);
+    const auto nominalFundamental = key.tunedFrequency;
     const auto subtleFundamental = nominalFundamental
                                    * std::pow (2.0f,
                                                key.pitchPersonality * 0.15f / 1200.0f);
@@ -2529,12 +2564,17 @@ void FeltPianoEngine::configureSoundboard() noexcept
 
 void FeltPianoEngine::configureSympatheticStrings() noexcept
 {
-    const auto frequencyLimit = 0.42f * static_cast<float> (sampleRate);
     for (int keyIndex = 0; keyIndex < numberOfKeys; ++keyIndex)
+        configureSympatheticString (keyIndex,
+                                    keys[static_cast<std::size_t> (keyIndex)].tunedFrequency);
+}
+
+void FeltPianoEngine::configureSympatheticString (int keyIndex, float fundamental) noexcept
+{
+    const auto frequencyLimit = 0.42f * static_cast<float> (sampleRate);
     {
         auto& sympatheticKey = sympatheticStrings[static_cast<std::size_t> (keyIndex)];
         const auto midiNote = minimumMidiNote + keyIndex;
-        const auto fundamental = midiNoteToFrequency (midiNote);
         const auto distance = static_cast<float> (midiNote - 60);
         const auto inharmonicity = 0.000060f + 0.00000013f * distance * distance;
         const auto upperRegister = std::clamp (
@@ -2921,7 +2961,7 @@ void FeltPianoEngine::startSyntheticVoice (PianoKey& key, float velocity) noexce
     auto& voice = key.synthetic;
     voice.clear();
     const auto rate = static_cast<float> (sampleRate);
-    const auto fundamental = midiNoteToFrequency (key.midiNote);
+    const auto fundamental = key.tunedFrequency;
     const auto brightness = 0.3f + 0.7f * velocity;
     const auto loudness = std::pow (velocity, 1.2f);
     // Harmonic partials plus one short inharmonic "tine" partial.

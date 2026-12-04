@@ -1,6 +1,8 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include "libMTSClient.h"
+
 namespace
 {
 constexpr auto feltParameter = "felt";
@@ -16,6 +18,13 @@ FakePianoAudioProcessor::FakePianoAudioProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       parameterState (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
+    mtsClient = MTS_RegisterClient();
+}
+
+FakePianoAudioProcessor::~FakePianoAudioProcessor()
+{
+    if (mtsClient != nullptr)
+        MTS_DeregisterClient (mtsClient);
 }
 
 void FakePianoAudioProcessor::prepareToPlay (double newSampleRate, int)
@@ -43,6 +52,7 @@ void FakePianoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     buffer.clear();
     updateEngineParameters();
     keyboardState.processNextMidiBuffer (midiMessages, 0, buffer.getNumSamples(), true);
+    tuneIdleKeys();
 
     auto event = midiMessages.cbegin();
     const auto eventEnd = midiMessages.cend();
@@ -193,10 +203,45 @@ void FakePianoAudioProcessor::updateEngineParameters() noexcept
     engine.setParameters (values);
 }
 
+void FakePianoAudioProcessor::tuneIdleKeys() noexcept
+{
+    // Re-stringing a key takes a fraction of a millisecond, so after a tuning
+    // change the silent keys follow two per block (all 61 within ~0.1 s at
+    // 128 samples); a key struck before its turn is re-strung at the strike.
+    if (mtsClient == nullptr || ! MTS_HasMaster (mtsClient))
+        return;
+    constexpr int firstKey = fakepiano::FeltPianoEngine::minimumMidiNote;
+    constexpr int keyCount = fakepiano::FeltPianoEngine::numberOfKeys;
+    auto retuned = 0;
+    for (int checked = 0; checked < keyCount && retuned < 2; ++checked)
+    {
+        const auto note = firstKey + tuningCursor;
+        tuningCursor = (tuningCursor + 1) % keyCount;
+        if (MTS_ShouldFilterNote (mtsClient, static_cast<char> (note), -1))
+            continue;
+        const auto frequency = MTS_NoteToFrequency (mtsClient, static_cast<char> (note), -1);
+        if (engine.tuneIdleKey (note, static_cast<float> (frequency)))
+            ++retuned;
+    }
+}
+
 void FakePianoAudioProcessor::handleMidiMessage (const juce::MidiMessage& message) noexcept
 {
     if (message.isNoteOn())
-        engine.noteOn (message.getNoteNumber(), message.getFloatVelocity());
+    {
+        // With an MTS-ESP master each key takes the master's pitch for this
+        // note and channel; notes the master leaves out of its scale are skipped.
+        const auto note = static_cast<char> (message.getNoteNumber());
+        const auto channel = static_cast<signed char> (message.getChannel() - 1);
+        auto frequency = 0.0f;
+        if (mtsClient != nullptr && MTS_HasMaster (mtsClient))
+        {
+            if (MTS_ShouldFilterNote (mtsClient, note, channel))
+                return;
+            frequency = static_cast<float> (MTS_NoteToFrequency (mtsClient, note, channel));
+        }
+        engine.noteOn (message.getNoteNumber(), message.getFloatVelocity(), frequency);
+    }
     else if (message.isNoteOff())
         engine.noteOff (message.getNoteNumber());
     else if (message.isController() && message.getControllerNumber() == 64)

@@ -8,11 +8,13 @@
 #include <array>
 #include <atomic>
 
+struct MTSClient; // MTS-ESP, ThirdParty/mts-esp/libMTSClient.h
+
 class FakePianoAudioProcessor final : public juce::AudioProcessor
 {
 public:
     FakePianoAudioProcessor();
-    ~FakePianoAudioProcessor() override = default;
+    ~FakePianoAudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int maximumExpectedSamplesPerBlock) override;
     void releaseResources() override;
@@ -51,7 +53,10 @@ public:
 private:
     void updateEngineParameters() noexcept;
     void handleMidiMessage (const juce::MidiMessage& message) noexcept;
+    void tuneIdleKeys() noexcept;
 
+    MTSClient* mtsClient = nullptr;
+    int tuningCursor = 0;
     fakepiano::FeltPianoEngine engine;
     juce::AudioProcessorValueTreeState parameterState;
     fakepiano::PresetManager presets { parameterState };

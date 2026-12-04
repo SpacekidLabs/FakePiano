@@ -131,4 +131,18 @@ be dragged directly into Ableton Live 12.
 - Stereo: player-perspective keyboard and soundboard width
 - Output: final level
 
+## Microtonal tuning (MTS-ESP)
+
+With an MTS-ESP master in the session (MTS-ESP Mini, a tuning plug-in, or a
+DAW that is one), each key plays the master's pitch for its note and channel;
+notes the master leaves out are skipped. A retuned key keeps the tone and decay
+of its place on the keyboard: only its strings' pitch changes. Silent keys
+follow a new tuning a couple per audio block, so a strike rarely has to
+re-string its key itself. Without a master the piano is in equal temperament
+as before. `FakePianoMtsCheck` (macOS) plays the real processor under a 31-EDO
+master and checks the pitch.
+
+The MTS-ESP client SDK by ODDSound is vendored unmodified in
+`ThirdParty/mts-esp/` under its own permissive licence.
+
 The project is released under the MIT License. See `LICENSE`.

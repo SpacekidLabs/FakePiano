@@ -66,8 +66,14 @@ public:
     void setParameters (const FeltPianoParameters& newParameters) noexcept;
     [[nodiscard]] const FeltPianoParameters& getParameters() const noexcept;
 
-    void noteOn (int midiNote, float velocity) noexcept;
+    // frequency: the key's pitch in Hz from a tuning master (MTS-ESP), or 0
+    // for equal temperament. A key whose pitch changes is re-strung on its
+    // next strike; its tone and decay stay those of its place on the keyboard.
+    void noteOn (int midiNote, float velocity, float frequency = 0.0f) noexcept;
     void noteOff (int midiNote) noexcept;
+    // Re-strings a silent key ahead of its next strike, so that a new tuning
+    // costs nothing at note-on. Returns true if the key had to be re-strung.
+    bool tuneIdleKey (int midiNote, float frequency) noexcept;
     void setSustainPedal (bool isDown) noexcept;
     void allNotesOff (bool immediate = false) noexcept;
 
@@ -332,6 +338,7 @@ private:
         std::uint32_t strikeCounter = 0;
         std::uint64_t age = 0;
         int midiNote = 0;
+        float tunedFrequency = 0.0f;
         int modeCount = 0;
         int stringCount = 0;
         int heldCount = 0;
@@ -427,6 +434,8 @@ private:
     void applyImperfectionToWaveguides (PianoKey& key, bool resetState) noexcept;
     void configureSoundboard() noexcept;
     void configureSympatheticStrings() noexcept;
+    void configureSympatheticString (int keyIndex, float fundamental) noexcept;
+    bool retuneKey (PianoKey& key, float frequency) noexcept;
     void updateStereoPans() noexcept;
     void updateMechanicalGains() noexcept;
     void injectStrike (PianoKey& key, float velocity) noexcept;

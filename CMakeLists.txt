@@ -73,7 +73,12 @@ target_sources(FakePiano PRIVATE
     Source/Presets.h
     Source/UI/KeyShapes.h
     Source/UI/UpdateBanner.cpp
-    Source/UI/UpdateBanner.h)
+    Source/UI/UpdateBanner.h
+    ThirdParty/mts-esp/libMTSClient.cpp
+    ThirdParty/mts-esp/libMTSClient.h)
+target_include_directories(FakePiano PRIVATE ThirdParty/mts-esp)
+# Vendored unmodified; its warnings are not ours.
+set_source_files_properties(ThirdParty/mts-esp/libMTSClient.cpp PROPERTIES COMPILE_OPTIONS "-w")
 
 # The editor's piano, rendered in Blender by Tools/gui-render/fakepiano_player.py
 juce_add_binary_data(FakePianoUiAssets SOURCES
@@ -133,6 +138,20 @@ target_include_directories(FakePianoEditorSnapshot PRIVATE
     $<TARGET_PROPERTY:FakePiano,INCLUDE_DIRECTORIES>)
 target_compile_definitions(FakePianoEditorSnapshot PRIVATE
     $<TARGET_PROPERTY:FakePiano,COMPILE_DEFINITIONS>)
+
+# Plays the real processor under an MTS-ESP master and checks its pitch:
+#   FakePianoMtsCheck   (macOS; needs the MTS-ESP runtime installed)
+if(APPLE)
+    add_executable(FakePianoMtsCheck
+        Tools/MtsCheck.cpp)
+    target_link_libraries(FakePianoMtsCheck PRIVATE
+        FakePiano
+        juce::juce_recommended_config_flags)
+    target_include_directories(FakePianoMtsCheck PRIVATE
+        $<TARGET_PROPERTY:FakePiano,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(FakePianoMtsCheck PRIVATE
+        $<TARGET_PROPERTY:FakePiano,COMPILE_DEFINITIONS>)
+endif()
 
 add_executable(FakePianoBenchmark
     Tools/EngineBenchmark.cpp)
