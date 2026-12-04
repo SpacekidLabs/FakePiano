@@ -33,7 +33,6 @@ private:
 
     void timerCallback() override;
     void showSaveDialog();
-    void showHelp();
 
     FakePianoAudioProcessor& ownerProcessor;
     std::unique_ptr<Style> style;

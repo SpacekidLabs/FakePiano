@@ -9,6 +9,7 @@ constexpr auto mechanicsParameter = "mechanics";
 constexpr auto imperfectionParameter = "imperfection";
 constexpr auto stereoParameter = "stereo";
 constexpr auto outputParameter = "output";
+constexpr auto realismParameter = "realism";
 } // namespace
 
 FakePianoAudioProcessor::FakePianoAudioProcessor()
@@ -161,6 +162,8 @@ FakePianoAudioProcessor::createParameterLayout()
     const juce::NormalisableRange<float> unitRange { 0.0f, 1.0f, 0.001f };
 
     layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { realismParameter, 1 }, "Realism", unitRange, 0.5f));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { feltParameter, 1 }, "Felt", unitRange, 0.65f));
     layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { dynamicsParameter, 1 }, "Dynamics", unitRange, 0.65f));
@@ -186,6 +189,7 @@ void FakePianoAudioProcessor::updateEngineParameters() noexcept
     values.imperfection = parameterState.getRawParameterValue (imperfectionParameter)->load();
     values.stereoWidth = parameterState.getRawParameterValue (stereoParameter)->load();
     values.outputDb = parameterState.getRawParameterValue (outputParameter)->load();
+    values.realism = parameterState.getRawParameterValue (realismParameter)->load();
     engine.setParameters (values);
 }
 

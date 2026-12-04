@@ -88,10 +88,10 @@ public:
                            juce::Slider& slider) override
     {
         const auto centre = juce::Rectangle<int> (x, y, width, height).toFloat().getCentre();
-        constexpr auto radius = 30.0f;
+        const auto radius = static_cast<float> (juce::jmin (width, height)) * 0.5f - 8.0f;
         const auto angle = startAngle + position * (endAngle - startAngle);
         const auto accent = slider.findColour (juce::Slider::rotarySliderFillColourId);
-        const juce::PathStrokeType stroke (5.0f, juce::PathStrokeType::curved,
+        const juce::PathStrokeType stroke (radius / 6.0f, juce::PathStrokeType::curved,
                                            juce::PathStrokeType::rounded);
 
         juce::Path arc;
@@ -104,12 +104,13 @@ public:
         g.setColour (accent);
         g.strokePath (value, stroke);
 
-        const auto face = juce::Rectangle<float> (42.0f, 42.0f).withCentre (centre);
+        const auto faceSize = radius * 1.4f;
+        const auto face = juce::Rectangle<float> (faceSize, faceSize).withCentre (centre);
         g.setColour (card);
         g.fillEllipse (face);
         g.setColour (ink);
-        g.drawEllipse (face, 1.8f);
-        g.drawLine ({ centre, centre.getPointOnCircumference (15.0f, angle) }, 2.2f);
+        g.drawEllipse (face, radius / 16.0f);
+        g.drawLine ({ centre, centre.getPointOnCircumference (radius * 0.5f, angle) }, radius / 13.0f);
     }
 };
 
@@ -118,8 +119,8 @@ class FakePianoAudioProcessorEditor::Knob final : public juce::Component
 {
 public:
     Knob (juce::AudioProcessorValueTreeState& state, const juce::String& parameterId,
-          const juce::String& title, juce::Colour accent)
-        : name (title)
+          const juce::String& title, juce::Colour accent, bool isBig = false)
+        : name (title), big (isBig)
     {
         auto& parameter = *state.getParameter (parameterId);
         slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
@@ -138,19 +139,23 @@ public:
 
     void resized() override
     {
-        slider.setBounds (getLocalBounds().withSizeKeepingCentre (76, 76).withY (0));
+        slider.setBounds (getLocalBounds().withSizeKeepingCentre (dial(), dial()).withY (0));
     }
 
     void paint (juce::Graphics& g) override
     {
         g.setColour (ink);
-        drawSpaced (g, name, uiFont (10.0f, true), 1.3f, static_cast<float> (getWidth()) * 0.5f, 90.0f);
-        g.setFont (monoFont (11.5f));
-        g.drawText (valueText(), juce::Rectangle<int> (0, 93, getWidth(), 16),
+        const auto labelBaseline = static_cast<float> (dial()) + (big ? 15.0f : 13.0f);
+        drawSpaced (g, name, uiFont (big ? 12.5f : 9.5f, true), big ? 3.0f : 1.0f,
+                    static_cast<float> (getWidth()) * 0.5f, labelBaseline);
+        g.setFont (monoFont (big ? 12.5f : 11.0f));
+        g.drawText (valueText(), juce::Rectangle<int> (0, juce::roundToInt (labelBaseline) + 3, getWidth(), 16),
                     juce::Justification::centred);
     }
 
 private:
+    int dial() const noexcept { return big ? 106 : 62; }
+
     juce::String valueText() const
     {
         const auto value = slider.getValue();
@@ -161,6 +166,7 @@ private:
     }
 
     juce::String name;
+    bool big = false;
     juce::Slider slider;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
 };
@@ -423,10 +429,9 @@ public:
         next.onClick = [this, &presets] { presets.step (1); presetBox.repaint(); };
         randomise.onClick = [this, &presets] { presets.randomise(); presetBox.repaint(); };
         save.onClick = [&editor] { editor.showSaveDialog(); };
-        help.onClick = [&editor] { editor.showHelp(); };
 
         for (auto* component : std::initializer_list<juce::Component*> {
-                 &previous, &presetBox, &next, &save, &randomise, &meter, &help, &keys })
+                 &previous, &presetBox, &next, &save, &randomise, &meter, &keys })
             addAndMakeVisible (component);
 
         constexpr std::array<const char*, 6> ids {
@@ -435,10 +440,12 @@ public:
         for (std::size_t i = 0; i < knobs.size(); ++i)
         {
             knobs[i] = std::make_unique<Knob> (processor.getParameterState(), ids[i],
-                                               juce::String (ids[i]).toUpperCase(),
-                                               i == 0 ? felt : ink);
+                                               juce::String (ids[i]).toUpperCase(), ink);
             addAndMakeVisible (*knobs[i]);
         }
+        realism = std::make_unique<Knob> (processor.getParameterState(), "realism",
+                                          "REALISM", felt, true);
+        addAndMakeVisible (*realism);
     }
 
     void paint (juce::Graphics& g) override
@@ -461,14 +468,20 @@ public:
         next.setBounds (277, 13, 26, 28);
         save.setBounds (311, 13, 50, 28);
         randomise.setBounds (368, 13, 70, 28);
-        meter.setBounds (660, 15, 64, 24);
-        help.setBounds (735, 13, 28, 28);
+        meter.setBounds (699, 15, 64, 24);
 
-        constexpr float knobWidth = 112.0f;
-        const auto gap = (static_cast<float> (getWidth()) - 32.0f - knobWidth * 6.0f) / 5.0f;
+        // Realism is the big knob in the middle, three small knobs either side.
+        constexpr int bigWidth = 150, smallWidth = 92, top = 48;
+        const auto bigX = (getWidth() - bigWidth) / 2;
+        realism->setBounds (bigX, top, bigWidth, 150);
+        const auto gap = (bigX - 16 - smallWidth * 3) / 3;
         for (std::size_t i = 0; i < knobs.size(); ++i)
-            knobs[i]->setBounds (juce::roundToInt (16.0f + static_cast<float> (i) * (knobWidth + gap)),
-                                 56, static_cast<int> (knobWidth), 112);
+        {
+            const auto slot = static_cast<int> (i % 3);
+            const auto x = i < 3 ? 16 + slot * (smallWidth + gap)
+                                 : bigX + bigWidth + gap + slot * (smallWidth + gap);
+            knobs[i]->setBounds (x, top + 22, smallWidth, 100);
+        }
 
         const auto bandTop = static_cast<int> (fakepiano::ui::keyBandTop);
         keys.setBounds (0, bandTop, getWidth(), getHeight() - bandTop);
@@ -478,7 +491,6 @@ public:
     juce::TextButton next { juce::String::fromUTF8 ("\xe2\x80\xba") };
     juce::TextButton save { "Save" };
     juce::TextButton randomise { "Random" };
-    juce::TextButton help { "?" };
 private:
     juce::Image backdrop;
 
@@ -489,6 +501,7 @@ public:
 
 private:
     std::array<std::unique_ptr<Knob>, 6> knobs;
+    std::unique_ptr<Knob> realism;
 };
 
 //==============================================================================
@@ -553,17 +566,3 @@ void FakePianoAudioProcessorEditor::showSaveDialog()
                              true);
 }
 
-void FakePianoAudioProcessorEditor::showHelp()
-{
-    auto label = std::make_unique<juce::Label>();
-    label->setText ("Drag a knob up or down. Double-click puts it back.\n"
-                    "Click the keys to play. Notes C2 to C7 sound.\n"
-                    "Your saved sounds go to Audio/Presets/SpaceKidLabs/FakePiano.",
-                    juce::dontSendNotification);
-    label->setFont (uiFont (12.5f));
-    label->setColour (juce::Label::textColourId, ink);
-    label->setSize (340, 64);
-    auto& box = juce::CallOutBox::launchAsynchronously (
-        std::move (label), content->help.getBounds(), content.get());
-    box.setLookAndFeel (style.get());
-}

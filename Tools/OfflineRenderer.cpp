@@ -205,6 +205,7 @@ int main (int argc, char** argv)
     bool renderSympatheticProbe = false;
     bool pedalUpReference = false;
     bool disableMechanics = false;
+    float realism = 0.5f;
     juce::String outputPath;
 
     for (int argument = 1; argument < argc; ++argument)
@@ -230,6 +231,10 @@ int main (int argc, char** argv)
         {
             disableMechanics = true;
         }
+        else if (value == "--realism" && argument + 1 < argc)
+        {
+            realism = juce::String::fromUTF8 (argv[++argument]).getFloatValue();
+        }
         else if (outputPath.isEmpty())
         {
             outputPath = value;
@@ -238,7 +243,7 @@ int main (int argc, char** argv)
         {
             std::cerr << "Usage: FakePianoRender [output.wav]"
                          " [--organic-probe|--range-probe|--sympathetic-probe]"
-                         " [--pedal-up-reference] [--mechanics-off]\n";
+                         " [--pedal-up-reference] [--mechanics-off] [--realism 0..1]\n";
             return 2;
         }
     }
@@ -250,7 +255,7 @@ int main (int argc, char** argv)
     {
         std::cerr << "Usage: FakePianoRender [output.wav]"
                      " [--organic-probe|--range-probe|--sympathetic-probe]"
-                     " [--pedal-up-reference] [--mechanics-off]\n";
+                     " [--pedal-up-reference] [--mechanics-off] [--realism 0..1]\n";
         return 2;
     }
 
@@ -286,10 +291,11 @@ int main (int argc, char** argv)
     audio.clear();
 
     auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
-    if (disableMechanics)
     {
         auto parameters = engine->getParameters();
-        parameters.mechanics = 0.0f;
+        if (disableMechanics)
+            parameters.mechanics = 0.0f;
+        parameters.realism = realism;
         engine->setParameters (parameters);
     }
     engine->prepare (sampleRate);

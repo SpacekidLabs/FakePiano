@@ -806,6 +806,146 @@ void testMaximumImperfectionStress (TestContext& context)
     context.expect (engine->getActiveKeyCount() <= fakepiano::FeltPianoEngine::maximumActiveKeys,
                     "maximum-Imperfection stress render respects the active-key cap");
 }
+std::vector<fakepiano::StereoSample> renderRealismPhrase (const fakepiano::FeltPianoParameters& parameters,
+                                                          float realismBeforePrepare)
+{
+    auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
+    auto moved = parameters;
+    moved.realism = realismBeforePrepare;
+    engine->setParameters (moved);
+    engine->setParameters (parameters);
+    engine->prepare (sampleRate);
+
+    std::vector<fakepiano::StereoSample> output;
+    output.reserve (96000);
+    for (int sample = 0; sample < 96000; ++sample)
+    {
+        if (sample == 0)
+            for (const auto note : { 36, 48, 60, 64, 67 })
+                engine->noteOn (note, 0.6f);
+        if (sample == 48000)
+            for (const auto note : { 36, 48, 60, 64, 67 })
+                engine->noteOff (note);
+        output.push_back (engine->processSample());
+    }
+    return output;
+}
+
+void testRealismMidpointIsUnchanged (TestContext& context)
+{
+    // 50 % Realism is the piano as it was before the control existed: moving
+    // the control away and back must leave the output bit-identical.
+    const fakepiano::FeltPianoParameters defaults;
+    const auto reference = renderRealismPhrase (defaults, 0.5f);
+    bool identical = true;
+    for (const auto excursion : { 0.0f, 0.2f, 0.8f, 1.0f })
+    {
+        const auto rendered = renderRealismPhrase (defaults, excursion);
+        for (std::size_t sample = 0; sample < reference.size(); ++sample)
+            identical = identical && rendered[sample].left == reference[sample].left
+                        && rendered[sample].right == reference[sample].right;
+    }
+    context.expect (identical, "Realism back at 50 % renders bit-identically to the default");
+}
+
+void testRealismSweepIsSmooth (TestContext& context)
+{
+    // A held, pedalled chord while Realism sweeps 0 -> 1 -> 0 in host-sized
+    // blocks: the output stays finite, bounded and free of large steps.
+    auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
+    fakepiano::FeltPianoParameters parameters;
+    engine->setParameters (parameters);
+    engine->prepare (sampleRate);
+    engine->setSustainPedal (true);
+    for (const auto note : { 36, 43, 48, 55, 60, 64, 67, 72 })
+        engine->noteOn (note, 0.7f);
+
+    constexpr int blockSize = 128;
+    constexpr int sweepSamples = 192000;
+    bool finite = true;
+    float peak = 0.0f;
+    float largestStep = 0.0f;
+    float staticLargestStep = 0.0f;
+    fakepiano::StereoSample previous {};
+    for (int sample = 0; sample < sweepSamples; ++sample)
+    {
+        if (sample % blockSize == 0)
+        {
+            const auto phase = static_cast<float> (sample) / static_cast<float> (sweepSamples);
+            parameters.realism = phase < 0.5f ? phase * 2.0f : 2.0f - phase * 2.0f;
+            engine->setParameters (parameters);
+        }
+        const auto output = engine->processSample();
+        finite = finite && std::isfinite (output.left) && std::isfinite (output.right);
+        peak = std::max ({ peak, std::abs (output.left), std::abs (output.right) });
+        if (sample > 4800)
+            largestStep = std::max ({ largestStep, std::abs (output.left - previous.left),
+                                      std::abs (output.right - previous.right) });
+        previous = output;
+    }
+
+    // Same chord with Realism held still, for the step size of the music itself.
+    auto still = std::make_unique<fakepiano::FeltPianoEngine>();
+    still->setParameters (fakepiano::FeltPianoParameters {});
+    still->prepare (sampleRate);
+    still->setSustainPedal (true);
+    for (const auto note : { 36, 43, 48, 55, 60, 64, 67, 72 })
+        still->noteOn (note, 0.7f);
+    previous = {};
+    for (int sample = 0; sample < sweepSamples; ++sample)
+    {
+        const auto output = still->processSample();
+        if (sample > 4800)
+            staticLargestStep = std::max ({ staticLargestStep,
+                                            std::abs (output.left - previous.left),
+                                            std::abs (output.right - previous.right) });
+        previous = output;
+    }
+
+    context.expect (finite, "Realism sweep stays finite");
+    context.expect (peak <= 1.0001f, "Realism sweep stays safety-bounded");
+    context.expect (largestStep <= 2.0f * staticLargestStep + 1.0e-3f,
+                    "Realism sweep adds no clicks (largest sample step "
+                        + std::to_string (largestStep) + " vs "
+                        + std::to_string (staticLargestStep) + " held still)");
+}
+
+void testRealismExtremesStress (TestContext& context)
+{
+    for (const auto realism : { 0.0f, 1.0f })
+    {
+        fakepiano::FeltPianoParameters parameters;
+        parameters.realism = realism;
+        parameters.mechanics = 1.0f;
+        parameters.imperfection = 1.0f;
+        parameters.outputDb = 6.0f;
+        auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
+        engine->setParameters (parameters);
+        engine->prepare (sampleRate);
+        engine->setSustainPedal (true);
+
+        bool finite = true;
+        float peak = 0.0f;
+        for (int sample = 0; sample < 96000; ++sample)
+        {
+            if (sample == 0)
+                for (int key = 0; key < fakepiano::FeltPianoEngine::maximumActiveKeys; ++key)
+                    engine->noteOn (fakepiano::FeltPianoEngine::minimumMidiNote + key * 2, 0.95f);
+            if (sample == 48000)
+            {
+                engine->allNotesOff (false);
+                engine->setSustainPedal (false);
+            }
+            const auto output = engine->processSample();
+            finite = finite && std::isfinite (output.left) && std::isfinite (output.right);
+            peak = std::max ({ peak, std::abs (output.left), std::abs (output.right) });
+        }
+        const auto label = std::string ("Realism ") + (realism > 0.5f ? "100 %" : "0 %");
+        context.expect (finite, label + " dense render stays finite");
+        context.expect (peak > 1.0e-4f, label + " dense render is audible");
+        context.expect (peak <= 1.0001f, label + " dense render stays safety-bounded");
+    }
+}
 } // namespace
 
 int main()
@@ -828,6 +968,9 @@ int main()
     testExtendedFullPedalDenseStress (context);
     testActiveKeyLimitAndBounds (context);
     testMaximumImperfectionStress (context);
+    testRealismMidpointIsUnchanged (context);
+    testRealismSweepIsSmooth (context);
+    testRealismExtremesStress (context);
 
     if (context.failures != 0)
     {

@@ -4,23 +4,28 @@ namespace fakepiano
 {
 namespace
 {
-constexpr std::array<const char*, 6> parameterIds {
-    "felt", "dynamics", "mechanics", "imperfection", "stereo", "output"
+constexpr std::array<const char*, 7> parameterIds {
+    "felt", "dynamics", "mechanics", "imperfection", "stereo", "output", "realism"
 };
 
 struct FactoryPreset
 {
     const char* name;
-    std::array<float, 6> values; // felt, dynamics, mechanics, imperfection, stereo, output dB
+    // felt, dynamics, mechanics, imperfection, stereo, output dB, realism
+    std::array<float, 7> values;
 };
 
-constexpr std::array<FactoryPreset, 6> factory { {
-    { "Felt Upright",     { 0.65f, 0.65f, 0.70f, 0.55f, 0.75f, -6.0f } },
-    { "Night Felt",       { 0.85f, 0.45f, 0.55f, 0.45f, 0.60f, -5.0f } },
-    { "Close and Quiet",  { 0.75f, 0.35f, 0.90f, 0.40f, 0.40f, -4.0f } },
-    { "Old Room Upright", { 0.55f, 0.65f, 0.75f, 0.85f, 0.80f, -6.0f } },
-    { "Bright Felt",      { 0.30f, 0.75f, 0.60f, 0.45f, 0.80f, -7.0f } },
-    { "Clean and Wide",   { 0.50f, 0.70f, 0.30f, 0.20f, 1.00f, -6.0f } },
+// Ordered from the most synthetic to the most real. Felt Upright (50 %
+// Realism) is the canonical sound.
+constexpr std::array<FactoryPreset, 8> factory { {
+    { "Felt Upright",     { 0.65f, 0.65f, 0.70f, 0.55f, 0.75f, -6.0f, 0.50f } },
+    { "Glass Felt",       { 0.60f, 0.70f, 0.40f, 0.30f, 0.85f, -6.0f, 0.03f } },
+    { "Clean and Wide",   { 0.50f, 0.70f, 0.30f, 0.20f, 1.00f, -6.0f, 0.22f } },
+    { "Close and Quiet",  { 0.75f, 0.35f, 0.90f, 0.40f, 0.40f, -4.0f, 0.40f } },
+    { "Night Felt",       { 0.85f, 0.45f, 0.55f, 0.45f, 0.60f, -5.0f, 0.62f } },
+    { "Bright Felt",      { 0.30f, 0.75f, 0.60f, 0.45f, 0.80f, -7.0f, 0.72f } },
+    { "Old Room Upright", { 0.55f, 0.65f, 0.75f, 0.85f, 0.80f, -6.0f, 0.88f } },
+    { "Full Room",        { 0.45f, 0.75f, 0.80f, 0.60f, 0.90f, -7.0f, 1.00f } },
 } };
 
 const juce::Identifier presetProperty { "preset" };
@@ -80,12 +85,15 @@ void PresetManager::loadUser (int index)
     if (xml == nullptr || ! xml->hasTagName ("FakePianoPreset"))
         return;
 
-    std::array<float, 6> values {};
+    std::array<float, 7> values {};
     for (std::size_t i = 0; i < parameterIds.size(); ++i)
     {
         const auto* parameter = state.getParameter (parameterIds[i]);
-        const auto current = parameter->convertFrom0to1 (parameter->getValue());
-        values[i] = static_cast<float> (xml->getDoubleAttribute (parameterIds[i], current));
+        // A sound saved before Realism existed was made at the midpoint.
+        const auto fallback = juce::String (parameterIds[i]) == "realism"
+                                  ? 0.5f
+                                  : parameter->convertFrom0to1 (parameter->getValue());
+        values[i] = static_cast<float> (xml->getDoubleAttribute (parameterIds[i], fallback));
     }
     setValues (values);
     setCurrentName (userFiles[index].getFileNameWithoutExtension());
@@ -113,11 +121,12 @@ void PresetManager::step (int delta)
 
 void PresetManager::randomise()
 {
-    std::array<float, 6> values {};
+    std::array<float, 7> values {};
     for (std::size_t i = 0; i < 5; ++i)
         values[i] = 0.1f + 0.85f * random.nextFloat();
     const auto* output = state.getParameter ("output");
     values[5] = output->convertFrom0to1 (output->getValue()); // keep the level
+    values[6] = random.nextFloat();
     setValues (values);
     setCurrentName ("Random");
 }
@@ -151,7 +160,7 @@ juce::File PresetManager::getUserFolder()
         .getChildFile ("Audio/Presets/SpaceKidLabs/FakePiano");
 }
 
-void PresetManager::setValues (const std::array<float, 6>& values)
+void PresetManager::setValues (const std::array<float, 7>& values)
 {
     for (std::size_t i = 0; i < parameterIds.size(); ++i)
     {

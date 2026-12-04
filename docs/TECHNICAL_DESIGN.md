@@ -23,13 +23,15 @@ Version 0.6.0 targets:
 - Ableton Live 12 as the first host;
 - MIDI 36-96, labelled C1-C6 by Ableton;
 - 32 persistent sounding keys at 48 kHz / 128 samples on a base M1;
-- one canonical preset, dry player-perspective stereo, and no reverb;
+- a canonical preset at 50% Realism with dry player-perspective stereo; the
+  room exists only above 50% Realism;
 - on/off sustain, sample-accurate note events, and additive re-strikes;
 - deterministic per-key personality with audible but bounded per-strike
   differences; the canonical Imperfection value is 55%.
 
 The engine contains no sample player, recorded audio, white-noise excitation
-layer, impulse response, convolution, or room algorithm.
+layer, impulse response, or convolution. The only room is a procedural
+feedback delay network that Realism fades in above its midpoint.
 
 ## Signal path
 

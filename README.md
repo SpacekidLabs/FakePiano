@@ -3,8 +3,9 @@
 FakePiano is a sample-free, procedural felt-upright instrument for macOS
 (Apple Silicon and Intel). Version 0.6.0 synthesizes the hammer, strings, bridge,
 soundboard, sympathetic response, and close mechanical detail in real time.
-There is no sample player, recorded audio, white-noise excitation layer,
-convolution, or reverb.
+There is no sample player, recorded audio, white-noise excitation layer, or
+convolution. At 50% Realism (the default) the sound is fully dry; above that, a
+small procedural room fades in.
 
 The primary string model is now a set of persistent, coupled digital
 waveguides. Each key owns two waveguide strings in MIDI 36-42 and three in MIDI
@@ -57,7 +58,8 @@ The first milestone covers MIDI notes 36 through 96 (Ableton Live 12's C1-C6),
 uses simple sustain-pedal behavior, and targets 32 simultaneously sounding
 keys on a base Apple Silicon M1 at 48 kHz with a 128-sample buffer. The plugin
 targets universal (Apple Silicon and Intel) VST3 and CLAP instruments on macOS
-11 or later and ships with one canonical preset.
+11 or later and ships with eight factory presets spread along Realism; Felt
+Upright (50%) is the canonical one.
 
 ## Build on macOS
 
@@ -106,6 +108,16 @@ be dragged directly into Ableton Live 12.
 
 ## Current controls
 
+- Realism (the big knob): 50% is the modelled piano exactly as before this
+  control existed (checked bit-for-bit by the tests). Turning it down idealises
+  the piano: unisons lock in tune, the effective Imperfection, mechanical
+  noises, sympathetic and longitudinal response fade out, and a plain
+  harmonic synthetic voice takes over, so 0% is a fully synthetic,
+  e-piano/bell-like tone. Turning it up adds a fuller soundboard body, a
+  harder and quicker hammer strike, more wound-string growl and longer
+  sustain in the low register, louder mechanical detail and sympathetic
+  resonance, and a small eight-line feedback-delay-network room (no impulse
+  response). Changes to the hammer and bass sustain apply from the next strike.
 - Felt: nominal hammer-contact calibration, nonlinear felt behavior, and the
   darkness of the two-pole string excitation
 - Dynamics: velocity-to-level range; velocity continues to change hammer

@@ -10,14 +10,19 @@
 #include <numeric>
 #include <vector>
 
-int main()
+int main (int argc, char** argv)
 {
     constexpr double sampleRate = 48000.0;
     constexpr int blockSize = 128;
     constexpr int warmupBlocks = 375;
     constexpr int measuredBlocks = 1875;
 
+    // Optional first argument: Realism, 0..1 (default 0.5).
+    fakepiano::FeltPianoParameters parameters;
+    if (argc > 1)
+        parameters.realism = std::strtof (argv[1], nullptr);
     auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
+    engine->setParameters (parameters);
     engine->prepare (sampleRate);
     for (int note = fakepiano::FeltPianoEngine::minimumMidiNote;
          note < fakepiano::FeltPianoEngine::minimumMidiNote
@@ -66,6 +71,7 @@ int main()
                                    / 1000.0;
 
     auto onsetEngine = std::make_unique<fakepiano::FeltPianoEngine>();
+    onsetEngine->setParameters (parameters);
     onsetEngine->prepare (sampleRate);
     const auto onsetStart = std::chrono::steady_clock::now();
     for (int note = fakepiano::FeltPianoEngine::minimumMidiNote;

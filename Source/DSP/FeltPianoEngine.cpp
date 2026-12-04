@@ -484,6 +484,121 @@ void FeltPianoEngine::Biquad::clear() noexcept
     state2 = 0.0f;
 }
 
+float FeltPianoEngine::SyntheticVoice::process() noexcept
+{
+    envelope += attackCoefficient * (1.0f - envelope);
+    float output = 0.0f;
+    for (int index = 0; index < partialCount; ++index)
+    {
+        const auto i = static_cast<std::size_t> (index);
+        output += gain[i] * sine[i];
+        const auto nextSine = sine[i] * rotationCosine[i] + cosine[i] * rotationSine[i];
+        cosine[i] = cosine[i] * rotationCosine[i] - sine[i] * rotationSine[i];
+        sine[i] = nextSine;
+        gain[i] *= released ? decay[i] * releaseDecay : decay[i];
+    }
+    if (level() < 1.0e-6f)
+        clear();
+    return envelope * output;
+}
+
+float FeltPianoEngine::SyntheticVoice::level() const noexcept
+{
+    float sum = 0.0f;
+    for (const auto value : gain)
+        sum += std::abs (value);
+    return sum;
+}
+
+void FeltPianoEngine::SyntheticVoice::clear() noexcept
+{
+    sine.fill (0.0f);
+    cosine.fill (1.0f);
+    gain.fill (0.0f);
+    envelope = 0.0f;
+    active = false;
+    released = false;
+}
+
+void SmallRoom::prepare (double sampleRate)
+{
+    // Mutually prime line lengths for a small wooden room, about 9 to 19 ms.
+    constexpr std::array<float, lineCount> lengthsMs {
+        9.1f, 10.7f, 11.9f, 13.3f, 14.9f, 16.1f, 17.3f, 19.1f
+    };
+    constexpr float decaySeconds = 0.85f;
+    const auto rate = static_cast<float> (sampleRate);
+    for (int index = 0; index < lineCount; ++index)
+    {
+        const auto i = static_cast<std::size_t> (index);
+        const auto length = std::max (8, static_cast<int> (lengthsMs[i] * 0.001f * rate));
+        lines[i].assign (static_cast<std::size_t> (length), 0.0f);
+        feedback[i] = std::pow (0.001f, static_cast<float> (length) / (decaySeconds * rate));
+    }
+    predelay.assign (static_cast<std::size_t> (std::max (1.0f, 0.007f * rate)), 0.0f);
+    damping = 1.0f - std::exp (-twoPi * 4200.0f / rate);
+    inputCoefficient = 1.0f - std::exp (-twoPi * 6000.0f / rate);
+    clear();
+}
+
+void SmallRoom::clear() noexcept
+{
+    for (auto& line : lines)
+        std::fill (line.begin(), line.end(), 0.0f);
+    std::fill (predelay.begin(), predelay.end(), 0.0f);
+    positions.fill (0);
+    lowpass.fill (0.0f);
+    predelayPosition = 0;
+    inputLowpass = 0.0f;
+}
+
+StereoSample SmallRoom::process (float input) noexcept
+{
+    if (predelay.empty())
+        return {};
+
+    inputLowpass += inputCoefficient * (input - inputLowpass);
+    auto& delayed = predelay[static_cast<std::size_t> (predelayPosition)];
+    const auto roomInput = delayed;
+    delayed = inputLowpass;
+    predelayPosition = (predelayPosition + 1) % static_cast<int> (predelay.size());
+
+    std::array<float, lineCount> outputs {};
+    for (int index = 0; index < lineCount; ++index)
+    {
+        const auto i = static_cast<std::size_t> (index);
+        outputs[i] = lines[i][static_cast<std::size_t> (positions[i])];
+    }
+
+    // Normalised Hadamard mix: lossless, so the decay comes only from the
+    // per-line feedback gain and the wall damping below.
+    auto mixed = outputs;
+    for (int width = 1; width < lineCount; width *= 2)
+        for (int start = 0; start < lineCount; start += 2 * width)
+            for (int index = start; index < start + width; ++index)
+            {
+                const auto a = mixed[static_cast<std::size_t> (index)];
+                const auto b = mixed[static_cast<std::size_t> (index + width)];
+                mixed[static_cast<std::size_t> (index)] = a + b;
+                mixed[static_cast<std::size_t> (index + width)] = a - b;
+            }
+    constexpr float hadamardScale = 0.35355339f; // 1 / sqrt (8)
+
+    for (int index = 0; index < lineCount; ++index)
+    {
+        const auto i = static_cast<std::size_t> (index);
+        lowpass[i] += damping * (mixed[i] * hadamardScale - lowpass[i]);
+        const auto sign = (index & 1) == 0 ? 1.0f : -1.0f;
+        lines[i][static_cast<std::size_t> (positions[i])]
+            = feedback[i] * lowpass[i] + sign * roomInput;
+        positions[i] = (positions[i] + 1) % static_cast<int> (lines[i].size());
+    }
+
+    const auto left = outputs[0] - outputs[2] + outputs[4] - outputs[6];
+    const auto right = outputs[1] - outputs[3] + outputs[5] - outputs[7];
+    return { 0.5f * left, 0.5f * right };
+}
+
 void FeltPianoEngine::PianoKey::clearAudioState() noexcept
 {
     for (auto& mode : modes)
@@ -496,6 +611,7 @@ void FeltPianoEngine::PianoKey::clearAudioState() noexcept
         transient.clear();
     for (auto& mode : longitudinalModes)
         mode.clear();
+    synthetic.clear();
 
     active = false;
     heldCount = 0;
@@ -576,6 +692,7 @@ void FeltPianoEngine::prepare (double newSampleRate, std::uint64_t newPatchSeed)
 
     configureSoundboard();
     configureSympatheticStrings();
+    room.prepare (sampleRate);
     updateStereoPans();
     updateMechanicalGains();
     for (auto& key : keys)
@@ -598,6 +715,10 @@ void FeltPianoEngine::reset() noexcept
     outputGain = decibelsToGain (parameters.outputDb);
     targetOutputGain = outputGain;
     currentStereoWidth = parameters.stereoWidth;
+    realismDown = targetRealismDown;
+    realismUp = targetRealismUp;
+    room.clear();
+    roomActive = false;
     soundboardReturnRegions.fill (0.0f);
     soundboardReturnBass = 0.0f;
     soundboardReturnTreble = 0.0f;
@@ -634,28 +755,45 @@ void FeltPianoEngine::setParameters (const FeltPianoParameters& newParameters) n
     const auto previousWidth = parameters.stereoWidth;
     const auto previousImperfection = parameters.imperfection;
     const auto previousMechanics = parameters.mechanics;
+    const auto previousRealismDown = targetRealismDown;
     parameters.felt = clamp01 (newParameters.felt);
     parameters.dynamics = clamp01 (newParameters.dynamics);
     parameters.mechanics = clamp01 (newParameters.mechanics);
     parameters.imperfection = clamp01 (newParameters.imperfection);
     parameters.stereoWidth = clamp01 (newParameters.stereoWidth);
     parameters.outputDb = std::clamp (newParameters.outputDb, -24.0f, 6.0f);
+    parameters.realism = clamp01 (newParameters.realism);
     targetOutputGain = decibelsToGain (parameters.outputDb);
+    updateRealismTargets();
+    // Below the midpoint Realism also lowers the effective imperfection, so it
+    // rebuilds the same per-key state an Imperfection change does.
+    const auto organicChanged
+        = std::abs (parameters.imperfection - previousImperfection) > 1.0e-5f
+          || std::abs (targetRealismDown - previousRealismDown) > 1.0e-5f;
 
-    if (std::abs (parameters.stereoWidth - previousWidth) > 1.0e-5f
-        || std::abs (parameters.imperfection - previousImperfection) > 1.0e-5f)
+    if (std::abs (parameters.stereoWidth - previousWidth) > 1.0e-5f || organicChanged)
         updateStereoPans();
 
-    if (std::abs (parameters.imperfection - previousImperfection) > 1.0e-5f)
+    if (organicChanged)
         for (auto& key : keys)
         {
             applyImperfectionToKeyModes (key, ! key.active);
             applyImperfectionToWaveguides (key, ! key.active);
         }
 
-    if (std::abs (parameters.mechanics - previousMechanics) > 1.0e-5f
-        || std::abs (parameters.imperfection - previousImperfection) > 1.0e-5f)
+    if (std::abs (parameters.mechanics - previousMechanics) > 1.0e-5f || organicChanged)
         updateMechanicalGains();
+}
+
+void FeltPianoEngine::updateRealismTargets() noexcept
+{
+    targetRealismDown = std::clamp ((0.5f - parameters.realism) * 2.0f, 0.0f, 1.0f);
+    targetRealismUp = std::clamp ((parameters.realism - 0.5f) * 2.0f, 0.0f, 1.0f);
+}
+
+float FeltPianoEngine::organicLevel() const noexcept
+{
+    return organicAmount (parameters.imperfection * (1.0f - targetRealismDown));
 }
 
 const FeltPianoParameters& FeltPianoEngine::getParameters() const noexcept
@@ -703,9 +841,11 @@ void FeltPianoEngine::noteOn (int midiNote, float velocity) noexcept
     key.age = ++ageCounter;
     setNaturalDecay (key);
     injectStrike (key, velocity);
+    if (targetRealismDown > 0.0f || realismDown > 0.0f)
+        startSyntheticVoice (key, velocity);
 
     const auto texture = std::pow (velocity, 0.55f);
-    const auto imperfection = organicAmount (parameters.imperfection);
+    const auto imperfection = organicLevel();
     const auto variation = hashToSignedFloat (key.keySeed,
                                                static_cast<std::uint64_t> (key.strikeCounter) * 17ULL);
     const auto delayMs = 7.5f - 4.0f * texture + variation * (0.15f + 1.2f * imperfection);
@@ -794,6 +934,22 @@ StereoSample FeltPianoEngine::processSample() noexcept
     std::array<float, bridgeRegionCount> bridgeInputs {};
     float legacyBridgeBass = 0.0f;
     float legacyBridgeTreble = 0.0f;
+    float syntheticLeft = 0.0f;
+    float syntheticRight = 0.0f;
+
+    // Realism moves smoothly; at the midpoint both halves are exactly zero
+    // and every scale below is exactly 1, so the model is untouched.
+    realismDown += panSmoothing * (targetRealismDown - realismDown);
+    realismUp += panSmoothing * (targetRealismUp - realismUp);
+    if (std::abs (targetRealismDown - realismDown) < 1.0e-6f)
+        realismDown = targetRealismDown;
+    if (std::abs (targetRealismUp - realismUp) < 1.0e-6f)
+        realismUp = targetRealismUp;
+    const auto down = realismDown;
+    const auto up = realismUp;
+    const auto detailScale = (1.0f - down) * (1.0f + 1.5f * up);
+    const auto contactScale = (1.0f - down) * (1.0f + 0.8f * up);
+    const auto unisonLock = 5.0e-5f * down;
     const auto quietThresholdSamples = static_cast<int> (0.08 * sampleRate);
     for (auto& key : keys)
     {
@@ -859,7 +1015,8 @@ StereoSample FeltPianoEngine::processSample() noexcept
         // those slowly beating modes and let the reciprocal bridge exchange
         // most of the audible energy between strings.
         const auto coupling = 2.0e-6f
-                              + 6.0e-6f * organicAmount (parameters.imperfection);
+                              + 6.0e-6f * organicLevel()
+                              + unisonLock;
         float hammerObservation = 0.0f;
         float hammerObservationWeight = 0.0f;
         for (int stringIndex = 0; stringIndex < key.stringCount; ++stringIndex)
@@ -940,13 +1097,18 @@ StereoSample FeltPianoEngine::processSample() noexcept
         float longitudinal = 0.25f * key.longitudinalAmount * boundedTension;
         for (auto& mode : key.longitudinalModes)
             longitudinal += mode.process (boundedTension);
+        // Wound-string growl grows in the low register as Realism rises.
+        const auto bassWeight = std::clamp (
+            static_cast<float> (60 - key.midiNote) / 24.0f, 0.0f, 1.0f);
+        longitudinal *= (1.0f - down) * (1.0f + 2.5f * up * bassWeight);
 
         float mechanical = 0.0f;
         float transientLevel = 0.0f;
+        const auto mechanicalGain = key.mechanicalOutputGain * detailScale;
         for (auto& transient : key.transients)
         {
             const auto transientSample = transient.process();
-            mechanical += transientSample * key.mechanicalOutputGain;
+            mechanical += transientSample * mechanicalGain;
             transientLevel += transient.approximateLevel();
         }
 
@@ -966,7 +1128,7 @@ StereoSample FeltPianoEngine::processSample() noexcept
                                      + 2.50f * mechanicalRegisterGain * mechanical
                                      + (0.10f
                                         + 0.25f * upperStrike * upperStrike)
-                                           * contactBody
+                                           * contactScale * contactBody
                                      + longitudinal)
                                   * 0.5f * (key.panLeft + key.panRight);
         const auto regionalWeights = bridgeRegionWeights (key.bridgePosition);
@@ -981,9 +1143,18 @@ StereoSample FeltPianoEngine::processSample() noexcept
                                          + contactBody * contactBody;
         key.smoothedEnergy += energySmoothing * (instantaneousEnergy - key.smoothedEnergy);
 
+        float syntheticLevel = 0.0f;
+        if (key.synthetic.active)
+        {
+            const auto voice = key.synthetic.process();
+            syntheticLeft += voice * key.panLeft;
+            syntheticRight += voice * key.panRight;
+            syntheticLevel = key.synthetic.level();
+        }
+
         if (! key.keyDown && ! key.heldBySustain
             && key.smoothedEnergy < 1.0e-10f
-            && transientLevel + contactLevel < 1.0e-5f)
+            && transientLevel + contactLevel + syntheticLevel < 1.0e-5f)
         {
             if (++key.quietSamples >= quietThresholdSamples)
                 key.clearAudioState();
@@ -1025,7 +1196,7 @@ StereoSample FeltPianoEngine::processSample() noexcept
         sympatheticLegacyTreble += sympatheticOutput * position;
     }
 
-    constexpr float sympatheticRadiationGain = 1.15f;
+    const auto sympatheticRadiationGain = 1.15f * (1.0f - down) * (1.0f + 0.8f * up);
     for (int region = 0; region < bridgeRegionCount; ++region)
         bridgeInputs[static_cast<std::size_t> (region)]
             += sympatheticRadiationGain
@@ -1081,17 +1252,53 @@ StereoSample FeltPianoEngine::processSample() noexcept
     constexpr float instrumentRadiationGain = 38.0f;
     const auto directMid = 0.5f * (directLeft + directRight);
     const auto directSide = 0.5f * (directLeft - directRight);
-    const auto radiatedMid = 0.060f * directMid + 2.50f * bodyMid;
-    const auto radiatedSide = 0.10f * directSide + 2.50f * bodySide;
+    // A fuller body above the midpoint: more soundboard against the direct
+    // string sound, slightly trimmed so the level stays close.
+    const auto bodyGain = 2.50f * (1.0f + 0.55f * up);
+    const auto directGain = 1.0f - 0.15f * up;
+    const auto radiatedMid = 0.060f * directGain * directMid + bodyGain * bodyMid;
+    const auto radiatedSide = 0.10f * directGain * directSide + bodyGain * bodySide;
     auto left = (radiatedMid + radiatedSide) * instrumentRadiationGain;
     auto right = (radiatedMid - radiatedSide) * instrumentRadiationGain;
 
-    const auto filteredLeft = left - dcInputLeft + dcCoefficient * dcOutputLeft;
-    const auto filteredRight = right - dcInputRight + dcCoefficient * dcOutputRight;
+    auto filteredLeft = left - dcInputLeft + dcCoefficient * dcOutputLeft;
+    auto filteredRight = right - dcInputRight + dcCoefficient * dcOutputRight;
     dcInputLeft = left;
     dcInputRight = right;
     dcOutputLeft = filteredLeft;
     dcOutputRight = filteredRight;
+
+    // Below the midpoint the modelled piano hands over to the synthetic voice.
+    // At the midpoint this is a multiply by exactly 1 and nothing is added.
+    const auto synthetic = down * down;
+    if (synthetic > 0.0f)
+    {
+        // The synthetic voice starts in phase with the modelled string's
+        // fundamental (hence the negative gain), so a plain linear blend
+        // holds the level steady through the handover.
+        constexpr float syntheticOutputGain = -0.28f;
+        const auto modelled = 1.0f - synthetic;
+        const auto ideal = synthetic * syntheticOutputGain;
+        filteredLeft = filteredLeft * modelled + ideal * syntheticLeft;
+        filteredRight = filteredRight * modelled + ideal * syntheticRight;
+    }
+
+    // Above the midpoint a small synthesized room fades in.
+    if (up > 0.0f)
+    {
+        roomActive = true;
+        constexpr float roomSend = 0.5f;
+        const auto wet = room.process (roomSend * (filteredLeft + filteredRight));
+        const auto roomLevel = 0.45f * up;
+        const auto dry = 1.0f - 0.45f * up;
+        filteredLeft = dry * filteredLeft + roomLevel * wet.left;
+        filteredRight = dry * filteredRight + roomLevel * wet.right;
+    }
+    else if (roomActive)
+    {
+        room.clear();
+        roomActive = false;
+    }
 
     outputGain += outputSmoothing * (targetOutputGain - outputGain);
     left = safetyLimit (filteredLeft * outputGain);
@@ -1630,7 +1837,7 @@ void FeltPianoEngine::configureLongitudinalModes (PianoKey& key) noexcept
 void FeltPianoEngine::applyImperfectionToKeyModes (PianoKey& key,
                                                     bool resetSmoothing) noexcept
 {
-    const auto amount = organicAmount (parameters.imperfection);
+    const auto amount = organicLevel();
     for (int index = 0; index < key.modeCount; ++index)
     {
         auto& mode = key.modes[static_cast<std::size_t> (index)];
@@ -1868,7 +2075,7 @@ void FeltPianoEngine::configureSympatheticStrings() noexcept
 
 void FeltPianoEngine::updateStereoPans() noexcept
 {
-    const auto imperfection = organicAmount (parameters.imperfection);
+    const auto imperfection = organicLevel();
     for (auto& key : keys)
     {
         const auto position = 2.0f * static_cast<float> (key.midiNote - minimumMidiNote)
@@ -1885,7 +2092,7 @@ void FeltPianoEngine::updateStereoPans() noexcept
 void FeltPianoEngine::updateMechanicalGains() noexcept
 {
     const auto baseMechanicsGain = std::pow (parameters.mechanics, 1.5f);
-    const auto imperfection = organicAmount (parameters.imperfection);
+    const auto imperfection = organicLevel();
     for (auto& key : keys)
         key.mechanicalOutputGain = baseMechanicsGain
                                    * decibelsToGain (key.mechanicsPersonality * imperfection);
@@ -1894,7 +2101,7 @@ void FeltPianoEngine::updateMechanicalGains() noexcept
 void FeltPianoEngine::injectStrike (PianoKey& key, float velocity) noexcept
 {
     ++key.strikeCounter;
-    const auto imperfection = organicAmount (parameters.imperfection);
+    const auto imperfection = organicLevel();
     const auto texture = std::pow (velocity, 0.55f);
     const auto touch = std::pow (velocity, 0.85f);
     const auto eventSeed = static_cast<std::uint64_t> (key.strikeCounter) * 0x9e37ULL;
@@ -1987,7 +2194,8 @@ void FeltPianoEngine::injectStrike (PianoKey& key, float velocity) noexcept
         (0.75f + 1.15f * parameters.felt)
             * (1.05f - 0.22f * texture)
             * (1.03f - 0.62f * rangePosition * rangePosition)
-            * std::exp (hardnessVariation * (0.055f + 0.22f * imperfection)),
+            * std::exp (hardnessVariation * (0.055f + 0.22f * imperfection))
+            * (1.0f - 0.25f * targetRealismUp), // a harder, quicker strike above the midpoint
         0.42f, 2.40f);
     contact->contactSamples = std::clamp (
         static_cast<int> (contactMs * 0.001f * static_cast<float> (sampleRate)),
@@ -2122,7 +2330,8 @@ void FeltPianoEngine::injectStrike (PianoKey& key, float velocity) noexcept
 void FeltPianoEngine::beginDamping (PianoKey& key, bool addDamperNoise) noexcept
 {
     key.heldBySustain = false;
-    const auto organic = organicAmount (parameters.imperfection);
+    key.synthetic.released = true;
+    const auto organic = organicLevel();
     const auto eventDelayVariation = hashToSignedFloat (
         key.keySeed,
         1700ULL + static_cast<std::uint64_t> (key.strikeCounter) * 13ULL);
@@ -2165,6 +2374,60 @@ void FeltPianoEngine::setNaturalDecay (PianoKey& key) noexcept
         string.targetLoopGain = string.naturalLoopGain;
         string.targetLossPole = string.naturalLossPole;
     }
+
+    // Above the midpoint the low strings ring longer: part of each loop's
+    // loss is taken away (the gain stays below 1, so the loop stays passive).
+    if (targetRealismUp > 0.0f)
+    {
+        const auto bassWeight = std::clamp (
+            static_cast<float> (64 - key.midiNote) / 28.0f, 0.0f, 1.0f);
+        const auto lossCut = 0.45f * targetRealismUp * bassWeight;
+        for (int index = 0; index < key.stringCount; ++index)
+        {
+            auto& string = key.strings[static_cast<std::size_t> (index)];
+            string.targetLoopGain += lossCut * (1.0f - string.targetLoopGain);
+        }
+    }
+}
+
+void FeltPianoEngine::startSyntheticVoice (PianoKey& key, float velocity) noexcept
+{
+    auto& voice = key.synthetic;
+    voice.clear();
+    const auto rate = static_cast<float> (sampleRate);
+    const auto fundamental = midiNoteToFrequency (key.midiNote);
+    const auto brightness = 0.3f + 0.7f * velocity;
+    const auto loudness = std::pow (velocity, 1.2f);
+    // Harmonic partials plus one short inharmonic "tine" partial.
+    constexpr std::array<float, SyntheticVoice::partialCount> ratios {
+        1.0f, 2.0f, 3.0f, 4.0f, 6.0f, 7.11f
+    };
+    const std::array<float, SyntheticVoice::partialCount> levels {
+        1.0f, 0.45f * brightness, 0.20f * brightness * brightness,
+        0.10f * brightness * brightness, 0.05f * brightness * brightness * brightness,
+        0.30f * brightness
+    };
+    const auto registerPosition = static_cast<float> (key.midiNote - minimumMidiNote)
+                                  / static_cast<float> (maximumMidiNote - minimumMidiNote);
+    const auto fundamentalDecay = 7.0f * std::pow (2.0f / 7.0f, registerPosition);
+    for (int index = 0; index < SyntheticVoice::partialCount; ++index)
+    {
+        const auto i = static_cast<std::size_t> (index);
+        const auto frequency = fundamental * ratios[i];
+        if (frequency >= 0.45f * rate)
+            continue;
+        const auto omega = twoPi * frequency / rate;
+        voice.rotationSine[i] = std::sin (omega);
+        voice.rotationCosine[i] = std::cos (omega);
+        voice.gain[i] = loudness * levels[i];
+        const auto seconds = index == SyntheticVoice::partialCount - 1
+                                 ? 0.35f
+                                 : fundamentalDecay / std::pow (ratios[i], 0.6f);
+        voice.decay[i] = radiusForT60 (seconds, sampleRate);
+    }
+    voice.releaseDecay = radiusForT60 (0.18f, sampleRate);
+    voice.attackCoefficient = 1.0f - coefficientForTime (0.002f, sampleRate);
+    voice.active = true;
 }
 
 void FeltPianoEngine::launchTransient (PianoKey& key,

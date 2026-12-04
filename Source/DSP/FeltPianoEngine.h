@@ -3,6 +3,7 @@
 #include "DeterministicRng.h"
 
 #include <array>
+#include <vector>
 #include <cstdint>
 
 namespace fakepiano
@@ -15,12 +16,38 @@ struct FeltPianoParameters
     float imperfection = 0.55f;
     float stereoWidth = 0.75f;
     float outputDb = -6.0f;
+    // 0.5 is the modelled piano as it was before this control existed.
+    // Below: idealised, ending in a fully synthetic tone. Above: fuller
+    // body, more bass and mechanical detail, and a synthesized room.
+    float realism = 0.5f;
 };
 
 struct StereoSample
 {
     float left = 0.0f;
     float right = 0.0f;
+};
+
+// A small, dark room built from an eight-line feedback delay network.
+// Procedural: no impulse response, no samples.
+class SmallRoom
+{
+public:
+    void prepare (double sampleRate);
+    void clear() noexcept;
+    [[nodiscard]] StereoSample process (float input) noexcept;
+
+private:
+    static constexpr int lineCount = 8;
+    std::array<std::vector<float>, lineCount> lines;
+    std::array<int, lineCount> positions {};
+    std::array<float, lineCount> feedback {};
+    std::array<float, lineCount> lowpass {};
+    std::vector<float> predelay;
+    int predelayPosition = 0;
+    float damping = 0.5f;
+    float inputLowpass = 0.0f;
+    float inputCoefficient = 0.5f;
 };
 
 class FeltPianoEngine
@@ -227,6 +254,28 @@ private:
         [[nodiscard]] float approximateLevel() const noexcept;
     };
 
+    // The far, idealised end of Realism: plain harmonic partials and a short
+    // bell partial with clean exponential decays, like an e-piano tone.
+    struct SyntheticVoice
+    {
+        static constexpr int partialCount = 6;
+        std::array<float, partialCount> sine {};
+        std::array<float, partialCount> cosine {};
+        std::array<float, partialCount> rotationSine {};
+        std::array<float, partialCount> rotationCosine {};
+        std::array<float, partialCount> gain {};
+        std::array<float, partialCount> decay {};
+        float releaseDecay = 1.0f;
+        float envelope = 0.0f;
+        float attackCoefficient = 0.0f;
+        bool active = false;
+        bool released = false;
+
+        [[nodiscard]] float process() noexcept;
+        [[nodiscard]] float level() const noexcept;
+        void clear() noexcept;
+    };
+
     struct LongitudinalMode
     {
         float coefficient1 = 0.0f;
@@ -261,6 +310,7 @@ private:
         std::array<HammerContact, hammerContactSlotsPerKey> hammerContacts {};
         std::array<MechanicalTransient, transientSlotsPerKey> transients {};
         std::array<LongitudinalMode, longitudinalModeCount> longitudinalModes {};
+        SyntheticVoice synthetic {};
         std::array<float, 4> spectralAnchors {};
         std::uint64_t keySeed = 0;
         std::uint32_t strikeCounter = 0;
@@ -361,6 +411,9 @@ private:
     void updateStereoPans() noexcept;
     void updateMechanicalGains() noexcept;
     void injectStrike (PianoKey& key, float velocity) noexcept;
+    void startSyntheticVoice (PianoKey& key, float velocity) noexcept;
+    void updateRealismTargets() noexcept;
+    [[nodiscard]] float organicLevel() const noexcept;
     void beginDamping (PianoKey& key, bool addDamperNoise) noexcept;
     void setNaturalDecay (PianoKey& key) noexcept;
     void launchTransient (PianoKey& key,
@@ -400,5 +453,12 @@ private:
     float dcCoefficient = 0.0f;
     float tensionDcCoefficient = 0.0f;
     float currentStereoWidth = 0.75f;
+    // Realism split into its two halves, each 0..1 and 0 at the midpoint.
+    float targetRealismDown = 0.0f;
+    float targetRealismUp = 0.0f;
+    float realismDown = 0.0f;
+    float realismUp = 0.0f;
+    SmallRoom room;
+    bool roomActive = false;
 };
 } // namespace fakepiano
