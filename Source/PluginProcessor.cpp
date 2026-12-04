@@ -41,6 +41,7 @@ void UprightAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
     updateEngineParameters();
+    keyboardState.processNextMidiBuffer (midiMessages, 0, buffer.getNumSamples(), true);
 
     auto event = midiMessages.cbegin();
     const auto eventEnd = midiMessages.cend();
@@ -59,6 +60,14 @@ void UprightAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         left[sampleIndex] = sample.left;
         if (right != nullptr)
             right[sampleIndex] = sample.right;
+    }
+
+    for (int channel = 0; channel < juce::jmin (2, buffer.getNumChannels()); ++channel)
+    {
+        auto& peak = peaks[static_cast<std::size_t> (channel)];
+        const auto level = buffer.getMagnitude (channel, 0, buffer.getNumSamples());
+        if (level > peak.load())
+            peak.store (level);
     }
 }
 

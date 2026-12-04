@@ -1,0 +1,176 @@
+#include "Presets.h"
+
+namespace upright
+{
+namespace
+{
+constexpr std::array<const char*, 6> parameterIds {
+    "felt", "dynamics", "mechanics", "imperfection", "stereo", "output"
+};
+
+struct FactoryPreset
+{
+    const char* name;
+    std::array<float, 6> values; // felt, dynamics, mechanics, imperfection, stereo, output dB
+};
+
+constexpr std::array<FactoryPreset, 6> factory { {
+    { "Felt Upright",     { 0.65f, 0.65f, 0.70f, 0.55f, 0.75f, -6.0f } },
+    { "Night Felt",       { 0.85f, 0.45f, 0.55f, 0.45f, 0.60f, -5.0f } },
+    { "Close and Quiet",  { 0.75f, 0.35f, 0.90f, 0.40f, 0.40f, -4.0f } },
+    { "Old Room Upright", { 0.55f, 0.65f, 0.75f, 0.85f, 0.80f, -6.0f } },
+    { "Bright Felt",      { 0.30f, 0.75f, 0.60f, 0.45f, 0.80f, -7.0f } },
+    { "Clean and Wide",   { 0.50f, 0.70f, 0.30f, 0.20f, 1.00f, -6.0f } },
+} };
+
+const juce::Identifier presetProperty { "preset" };
+constexpr auto fileExtension = ".uprightpreset";
+} // namespace
+
+PresetManager::PresetManager (juce::AudioProcessorValueTreeState& parameterState)
+    : state (parameterState)
+{
+    if (! state.state.hasProperty (presetProperty))
+        state.state.setProperty (presetProperty, factory[0].name, nullptr);
+}
+
+int PresetManager::getNumFactory() const noexcept
+{
+    return static_cast<int> (factory.size());
+}
+
+juce::StringArray PresetManager::getFactoryNames() const
+{
+    juce::StringArray names;
+    for (const auto& preset : factory)
+        names.add (preset.name);
+    return names;
+}
+
+juce::StringArray PresetManager::getUserNames()
+{
+    refreshUserFiles();
+    juce::StringArray names;
+    for (const auto& file : userFiles)
+        names.add (file.getFileNameWithoutExtension());
+    return names;
+}
+
+juce::String PresetManager::getCurrentName() const
+{
+    return state.state.getProperty (presetProperty, factory[0].name).toString();
+}
+
+void PresetManager::loadFactory (int index)
+{
+    if (! juce::isPositiveAndBelow (index, getNumFactory()))
+        return;
+    const auto& preset = factory[static_cast<std::size_t> (index)];
+    setValues (preset.values);
+    setCurrentName (preset.name);
+}
+
+void PresetManager::loadUser (int index)
+{
+    refreshUserFiles();
+    if (! juce::isPositiveAndBelow (index, userFiles.size()))
+        return;
+
+    const auto xml = juce::parseXML (userFiles[index]);
+    if (xml == nullptr || ! xml->hasTagName ("UprightPreset"))
+        return;
+
+    std::array<float, 6> values {};
+    for (std::size_t i = 0; i < parameterIds.size(); ++i)
+    {
+        const auto* parameter = state.getParameter (parameterIds[i]);
+        const auto current = parameter->convertFrom0to1 (parameter->getValue());
+        values[i] = static_cast<float> (xml->getDoubleAttribute (parameterIds[i], current));
+    }
+    setValues (values);
+    setCurrentName (userFiles[index].getFileNameWithoutExtension());
+}
+
+void PresetManager::step (int delta)
+{
+    const auto factoryNames = getFactoryNames();
+    const auto userNames = getUserNames();
+    const auto total = factoryNames.size() + userNames.size();
+    const auto current = getCurrentName();
+
+    auto index = factoryNames.indexOf (current);
+    if (index < 0 && userNames.contains (current))
+        index = factoryNames.size() + userNames.indexOf (current);
+    if (index < 0)
+        index = delta > 0 ? -1 : 0;
+
+    const auto next = ((index + delta) % total + total) % total;
+    if (next < factoryNames.size())
+        loadFactory (next);
+    else
+        loadUser (next - factoryNames.size());
+}
+
+void PresetManager::randomise()
+{
+    std::array<float, 6> values {};
+    for (std::size_t i = 0; i < 5; ++i)
+        values[i] = 0.1f + 0.85f * random.nextFloat();
+    const auto* output = state.getParameter ("output");
+    values[5] = output->convertFrom0to1 (output->getValue()); // keep the level
+    setValues (values);
+    setCurrentName ("Random");
+}
+
+bool PresetManager::saveUser (const juce::String& rawName)
+{
+    const auto name = juce::File::createLegalFileName (rawName.trim());
+    if (name.isEmpty())
+        return false;
+
+    auto folder = getUserFolder();
+    if (! folder.createDirectory())
+        return false;
+
+    juce::XmlElement xml ("UprightPreset");
+    for (const auto* id : parameterIds)
+    {
+        const auto* parameter = state.getParameter (id);
+        xml.setAttribute (id, parameter->convertFrom0to1 (parameter->getValue()));
+    }
+
+    if (! xml.writeTo (folder.getChildFile (name + fileExtension)))
+        return false;
+    setCurrentName (name);
+    return true;
+}
+
+juce::File PresetManager::getUserFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+        .getChildFile ("Audio/Presets/SpaceKidLabs/Upright");
+}
+
+void PresetManager::setValues (const std::array<float, 6>& values)
+{
+    for (std::size_t i = 0; i < parameterIds.size(); ++i)
+    {
+        auto* parameter = state.getParameter (parameterIds[i]);
+        parameter->beginChangeGesture();
+        parameter->setValueNotifyingHost (parameter->convertTo0to1 (values[i]));
+        parameter->endChangeGesture();
+    }
+}
+
+void PresetManager::setCurrentName (const juce::String& name)
+{
+    state.state.setProperty (presetProperty, name, nullptr);
+}
+
+void PresetManager::refreshUserFiles()
+{
+    userFiles = getUserFolder().findChildFiles (juce::File::findFiles, false,
+                                                juce::String ("*") + fileExtension);
+    userFiles.sort();
+}
+} // namespace upright

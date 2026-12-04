@@ -68,7 +68,16 @@ target_sources(Upright PRIVATE
     Source/PluginEditor.cpp
     Source/PluginEditor.h
     Source/PluginProcessor.cpp
-    Source/PluginProcessor.h)
+    Source/PluginProcessor.h
+    Source/Presets.cpp
+    Source/Presets.h
+    Source/UI/KeyShapes.h)
+
+# The editor's piano, rendered in Blender by Tools/gui-render/upright_player.py
+juce_add_binary_data(UprightUiAssets SOURCES
+    Resources/ui/backdrop@2x.png
+    Resources/ui/white-down@2x.png
+    Resources/ui/black-down@2x.png)
 
 target_compile_definitions(Upright PUBLIC
     JUCE_REPORT_APP_USAGE=0
@@ -78,6 +87,7 @@ target_compile_definitions(Upright PUBLIC
 
 target_link_libraries(Upright PRIVATE
     UprightCore
+    UprightUiAssets
     juce::juce_audio_utils
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
@@ -109,6 +119,18 @@ target_link_libraries(UprightRender PRIVATE
     juce::juce_core
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags)
+
+# Saves a PNG of the editor, for checking the look without a DAW:
+#   UprightEditorSnapshot out.png [scale] [midi notes to hold...]
+add_executable(UprightEditorSnapshot
+    Tools/EditorSnapshot.cpp)
+target_link_libraries(UprightEditorSnapshot PRIVATE
+    Upright
+    juce::juce_recommended_config_flags)
+target_include_directories(UprightEditorSnapshot PRIVATE
+    $<TARGET_PROPERTY:Upright,INCLUDE_DIRECTORIES>)
+target_compile_definitions(UprightEditorSnapshot PRIVATE
+    $<TARGET_PROPERTY:Upright,COMPILE_DEFINITIONS>)
 
 add_executable(UprightBenchmark
     Tools/EngineBenchmark.cpp)
