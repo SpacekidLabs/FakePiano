@@ -8,6 +8,33 @@ namespace fakepiano
 {
 namespace
 {
+// Voicing measured against two reference pianos (FakePiano#10, Tools/refcompare.py).
+// Natural partial T60 curve (seconds): floor + span / (1 + (f / knee)^2).
+constexpr float naturalT60Floor = 0.3f;
+constexpr float naturalT60Span = 6.5f;
+constexpr float naturalT60KneeHz = 2500.0f;
+// Inharmonicity B: flat through the wound bass, then rising per semitone above C3.
+constexpr float bassInharmonicity = 1.4e-4f;
+constexpr float inharmonicityRisePerSemitone = 0.075f;
+// Lowest upper frequency at which the one-pole string loss is fitted.
+constexpr float lossFitUpperHz = 3500.0f;
+// Hammer excitation cutoff, relative to f0: base, and octaves gained per unit of velocity texture above pp.
+constexpr float hammerBrightnessOctaves = 5.0f;
+constexpr float hammerCutoffBase = 0.3f;
+// Double decay: the aftersound string rings this much longer (bass to top), the others slightly shorter.
+constexpr float aftersoundT60ScaleBass = 5.5f;
+constexpr float aftersoundT60ScaleTop = 2.5f;
+constexpr float promptT60Scale = 0.8f;
+// Soundboard radiation high-pass (the bass fundamental radiates weakly).
+constexpr float radiationHighPassHz = 140.0f;
+constexpr float radiationHighPassQ = 0.65f;
+// Key-bed knock grows steeply with velocity.
+constexpr float keyBedVelocityExponent = 2.5f;
+// Level trims (dB): per unit of texture above pp, and the lift at MIDI 36 fading out by MIDI 52.
+constexpr float brightnessTrimDb = 12.0f;
+constexpr float bassLiftDb = 8.0f;
+// Radiation low-pass cutoff relative to f0 (below MIDI 72).
+constexpr float radiationCutoffRatio = 3.5f;
 constexpr float pi = 3.14159265358979323846f;
 constexpr float twoPi = 2.0f * pi;
 
@@ -81,6 +108,14 @@ float onePolePhase (float pole, float omega) noexcept
 {
     return -std::atan2 (pole * std::sin (omega),
                         1.0f - pole * std::cos (omega));
+}
+// Natural (undamped) T60 of a string partial at frequency f, before the
+// per-key and per-string scales. Measured against the Iowa Steinway B and a
+// Steinhoff upright (FakePiano#10): partials below ~1 kHz lose 6-12 dB/s and
+// the loss only rises steeply above ~2.5 kHz.
+float naturalT60ForFrequency (float frequency) noexcept
+{
+    return naturalT60Floor + naturalT60Span / (1.0f + std::pow (frequency / naturalT60KneeHz, 2.0f));
 }
 } // namespace
 
@@ -187,7 +222,8 @@ void FeltPianoEngine::MechanicalTransient::start (TransientType type,
     {
         case TransientType::keyBed:
             attackMs = 0.025f;
-            baseGain = 0.72f * (0.65f + 0.45f * velocityTexture);
+            // The key meets the key bed about as hard as it was played.
+            baseGain = 0.72f * 0.79f * std::pow (velocityTexture, keyBedVelocityExponent);
             frequencies = { 650.0f, 820.0f, 1080.0f, 1430.0f };
             decayTimes = { 0.0080f, 0.0062f, 0.0045f, 0.0032f };
             weights = { 0.43f, -0.29f, 0.18f, -0.10f };
@@ -688,6 +724,21 @@ void FeltPianoEngine::prepare (double newSampleRate, std::uint64_t newPatchSeed)
     dcCoefficient = std::exp (-twoPi * 10.0f / static_cast<float> (sampleRate));
     tensionDcCoefficient = std::exp (-twoPi * 32.0f
                                      / static_cast<float> (sampleRate));
+    {
+        // Second-order high-pass (RBJ) for soundboard radiation efficiency.
+        const auto omega = twoPi * radiationHighPassHz / static_cast<float> (sampleRate);
+        const auto alpha = std::sin (omega) / (2.0f * radiationHighPassQ);
+        const auto cosine = std::cos (omega);
+        const auto a0 = 1.0f + alpha;
+        Biquad highPass;
+        highPass.b0 = 0.5f * (1.0f + cosine) / a0;
+        highPass.b1 = -(1.0f + cosine) / a0;
+        highPass.b2 = highPass.b0;
+        highPass.a1 = -2.0f * cosine / a0;
+        highPass.a2 = (1.0f - alpha) / a0;
+        radiationHighPassLeft = highPass;
+        radiationHighPassRight = highPass;
+    }
 
     for (int index = 0; index < numberOfKeys; ++index)
     {
@@ -721,6 +772,8 @@ void FeltPianoEngine::reset() noexcept
     dcInputRight = 0.0f;
     dcOutputLeft = 0.0f;
     dcOutputRight = 0.0f;
+    radiationHighPassLeft.clear();
+    radiationHighPassRight.clear();
     outputGain = decibelsToGain (parameters.outputDb);
     targetOutputGain = outputGain;
     currentStereoWidth = parameters.stereoWidth;
@@ -940,6 +993,8 @@ void FeltPianoEngine::allNotesOff (bool immediate) noexcept
         dcInputRight = 0.0f;
         dcOutputLeft = 0.0f;
         dcOutputRight = 0.0f;
+        radiationHighPassLeft.clear();
+        radiationHighPassRight.clear();
         soundboardReturnRegions.fill (0.0f);
         soundboardReturnBass = 0.0f;
         soundboardReturnTreble = 0.0f;
@@ -1311,8 +1366,10 @@ StereoSample FeltPianoEngine::processSample() noexcept
     const auto directGain = 1.0f - 0.15f * up;
     const auto radiatedMid = 0.060f * directGain * directMid + bodyGain * bodyMid;
     const auto radiatedSide = 0.10f * directGain * directSide + bodyGain * bodySide;
-    auto left = (radiatedMid + radiatedSide) * instrumentRadiationGain;
-    auto right = (radiatedMid - radiatedSide) * instrumentRadiationGain;
+    auto left = radiationHighPassLeft.process (
+        (radiatedMid + radiatedSide) * instrumentRadiationGain);
+    auto right = radiationHighPassRight.process (
+        (radiatedMid - radiatedSide) * instrumentRadiationGain);
 
     auto filteredLeft = left - dcInputLeft + dcCoefficient * dcOutputLeft;
     auto filteredRight = right - dcInputRight + dcCoefficient * dcOutputRight;
@@ -1401,14 +1458,18 @@ void FeltPianoEngine::initialiseKeyPersonality (PianoKey& key, int midiNote) noe
 
 void FeltPianoEngine::configureKeyModes (PianoKey& key) noexcept
 {
-    const auto distance = static_cast<float> (key.midiNote - 60);
     const auto rangePosition = static_cast<float> (key.midiNote - minimumMidiNote)
                                / static_cast<float> (maximumMidiNote - minimumMidiNote);
     const auto pitchRelaxSeconds = 0.09f
                                    + 0.22f * std::pow (1.0f - rangePosition, 1.4f);
     key.pitchRelaxSmoothing = 1.0f
                               - coefficientForTime (pitchRelaxSeconds, sampleRate);
-    const auto baseInharmonicity = 0.000065f + 0.00000014f * distance * distance;
+    // Stiff-string inharmonicity B measured on a Steinhoff upright and the
+    // Iowa Steinway B (FakePiano#10): about 1.4e-4 through the wound bass, then
+    // rising ~7.5 % per semitone from C3 (5e-4 near F4, 1.3e-3 near F5).
+    const auto baseInharmonicity = bassInharmonicity
+                                   * std::exp (inharmonicityRisePerSemitone
+                                               * std::max (0.0f, static_cast<float> (key.midiNote - 48)));
     const auto nominalFundamental = midiNoteToFrequency (key.midiNote);
     const auto subtleFundamental = nominalFundamental
                                    * std::pow (2.0f,
@@ -1421,11 +1482,6 @@ void FeltPianoEngine::configureKeyModes (PianoKey& key) noexcept
                                       * std::exp (key.inharmonicityPersonality * 0.35f);
     const auto subtleDecayScale = 1.0f;
     const auto extremeDecayScale = std::exp (key.decayPersonality * 0.35f);
-    const auto upperRegister = std::clamp (
-        static_cast<float> (key.midiNote - 78) / 18.0f,
-        0.0f, 1.0f);
-    const auto upperNaturalDecayScale = 1.0f
-                                        + 0.42f * std::pow (upperRegister, 1.5f);
     const auto maximumFrequency = 0.45f * static_cast<float> (sampleRate);
     int modeIndex = 0;
 
@@ -1493,6 +1549,12 @@ void FeltPianoEngine::configureKeyModes (PianoKey& key) noexcept
                     = bridgeProjections[static_cast<std::size_t> (stringIndex)];
             }
 
+            // One weak member of each unison barely moves the bridge and rings
+            // on: the slow second stage of the piano's double decay.
+            const auto aftersoundString = key.midiNote < 43 ? 1 : 0;
+            const auto aftersoundScale = stringCount > 1 && stringIndex == aftersoundString
+                                             ? aftersoundT60ScaleBass + (aftersoundT60ScaleTop - aftersoundT60ScaleBass) * rangePosition
+                                             : promptT60Scale;
             const auto isWoodAftersound = stringCount == 3 && stringIndex == 0
                                           && (partial == 2 || partial == 3);
             if (isWoodAftersound)
@@ -1520,16 +1582,14 @@ void FeltPianoEngine::configureKeyModes (PianoKey& key) noexcept
                 500ULL + static_cast<std::uint64_t> (partial * 5 + stringIndex));
             const auto subtleModalDecay = std::exp (0.055f * decayIrregularity);
             const auto extremeModalDecay = std::exp (0.18f * decayIrregularity);
-            auto subtleNaturalT60 = (0.18f + 5.2f
-                                     / (1.0f + std::pow (mode.subtleFrequency / 430.0f,
-                                                          1.55f)))
+            auto subtleNaturalT60 = naturalT60ForFrequency (mode.subtleFrequency)
                                      * subtleDecayScale * subtleStringDecayScale
-                                     * subtleModalDecay * upperNaturalDecayScale;
-            auto extremeNaturalT60 = (0.18f + 5.2f
-                                      / (1.0f + std::pow (mode.extremeFrequency / 430.0f,
-                                                           1.55f)))
+                                     * subtleModalDecay
+                                     * aftersoundScale;
+            auto extremeNaturalT60 = naturalT60ForFrequency (mode.extremeFrequency)
                                       * extremeDecayScale * extremeStringDecayScale
-                                      * extremeModalDecay * upperNaturalDecayScale;
+                                      * extremeModalDecay
+                                      * aftersoundScale;
             if (isWoodAftersound)
             {
                 const auto registerTail = std::clamp (
@@ -1634,7 +1694,7 @@ void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
         string.bridgeWeight = fundamental->bridgeWeight;
         string.damperOrder = fundamental->damperOrder;
 
-        std::array<const Mode*, 8> targetModes {};
+        std::array<const Mode*, 16> targetModes {};
         int targetModeCount = 0;
         for (int partial = 1; partial <= static_cast<int> (targetModes.size()); ++partial)
         {
@@ -1654,10 +1714,29 @@ void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
                                           / std::max (20.0f, string.frequency);
             const auto target1 = std::clamp (
                 std::pow (radius1, roundTripSamples), 1.0e-5f, 0.99998f);
+            // The natural loss is fitted at the fundamental and near 3.5 kHz
+            // (the measured T60 curve, scaled like the fundamental), so the
+            // one-pole filter follows partial decay across the whole audible
+            // spectrum rather than only up to the eighth partial.
+            const auto upperFrequency = damped
+                                            ? upperMode->frequency
+                                            : std::clamp (6.0f * string.frequency,
+                                                          lossFitUpperHz,
+                                                          0.40f * sampleRateFloat);
+            const auto fundamentalT60 = naturalT60ForFrequency (fundamental->frequency);
+            const auto upperT60 = std::max (
+                0.02f,
+                naturalT60ForFrequency (upperFrequency)
+                    * (std::log (std::max (radius1, 1.0e-6f)) < 0.0f
+                           ? std::log (radiusForT60 (fundamentalT60, sampleRate))
+                                 / std::log (std::max (radius1, 1.0e-6f))
+                           : 1.0f));
+            const auto upperRadius = damped ? radiusUpper
+                                            : radiusForT60 (upperT60, sampleRate);
             const auto targetUpper = std::clamp (
-                std::pow (radiusUpper, roundTripSamples), 1.0e-5f, 0.99998f);
+                std::pow (upperRadius, roundTripSamples), 1.0e-5f, 0.99998f);
             const auto omega1 = twoPi * string.frequency / sampleRateFloat;
-            const auto omegaUpper = twoPi * upperMode->frequency / sampleRateFloat;
+            const auto omegaUpper = twoPi * upperFrequency / sampleRateFloat;
             auto bestGain = target1;
             auto bestPole = 0.0f;
             auto bestError = std::numeric_limits<float>::max();
@@ -1695,24 +1774,55 @@ void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
         const auto maximumIntegerDelay = std::clamp (
             static_cast<int> (std::floor (period)),
             2, maximumWaveguideDelaySamples - 1);
-        const auto sectionCount = period >= 10.0f && targetModeCount >= 3
-                                      ? waveguideDispersionSectionCount
-                                      : (period >= 6.0f && targetModeCount >= 3 ? 1 : 0);
+        // Tenor and mid loops need several first-order allpass sections to
+        // reach the measured stretch of their partials. In the low bass a
+        // cascade of identical first-order sections cannot follow B k^2 out
+        // to the 20th-40th partial at all, and the extra sections cost CPU
+        // for nothing, so it keeps two.
+        const auto sectionCount = targetModeCount < 3 ? 0
+                                  : period >= 300.0f  ? 2
+                                  : period >= 40.0f   ? waveguideDispersionSectionCount
+                                  : period >= 20.0f   ? 4
+                                  : period >= 10.0f   ? 2
+                                  : period >= 6.0f    ? 1
+                                                      : 0;
         auto bestDelay = maximumIntegerDelay;
         auto bestTuning = 0.0f;
         auto bestDispersion = 0.0f;
         auto bestScore = std::numeric_limits<float>::max();
         const auto minimumIntegerDelay = std::max (2, maximumIntegerDelay - 48);
-        const auto dispersionSteps = sectionCount == 0 ? 1 : 11;
-        for (int dispersionStep = 0; dispersionStep < dispersionSteps; ++dispersionStep)
+        // A coarse pass over the dispersion coefficient, then a fine pass
+        // around the best one: many identical sections magnify small steps.
+        const auto coarseSteps = sectionCount == 0 ? 1 : 19;
+        const auto fineSteps = sectionCount == 0 ? 0 : 11;
+        auto coarseBest = 0.0f;
+        for (int dispersionStep = 0; dispersionStep < coarseSteps + fineSteps; ++dispersionStep)
         {
-            const auto dispersionCoefficient = sectionCount == 0
-                                                   ? 0.0f
-                                                   : -0.80f
-                                                         + 0.10f
-                                                               * static_cast<float> (
-                                                                   dispersionStep);
-            for (int delay = minimumIntegerDelay; delay <= maximumIntegerDelay; ++delay)
+            if (dispersionStep == coarseSteps)
+                coarseBest = bestDispersion;
+            const auto dispersionCoefficient
+                = sectionCount == 0 ? 0.0f
+                  : dispersionStep < coarseSteps
+                      ? -0.90f + 0.05f * static_cast<float> (dispersionStep)
+                      : std::clamp (coarseBest - 0.05f
+                                        + 0.01f * static_cast<float> (dispersionStep - coarseSteps),
+                                    -0.95f, 0.95f);
+            // Only the few integer delays that leave the tuning allpass a
+            // fractional share near its useful range can close the loop at
+            // f0, so the search starts from the phase budget instead of
+            // scanning every candidate (this runs on note-on after the
+            // Imperfection knob moves).
+            const auto budgetOmega = twoPi * fundamental->frequency / sampleRateFloat;
+            const auto budget = (twoPi
+                                 + static_cast<float> (sectionCount)
+                                       * allpassPhase (dispersionCoefficient, budgetOmega)
+                                 + onePolePhase (string.naturalLossPole, budgetOmega))
+                                / budgetOmega;
+            const auto firstDelay = std::clamp (static_cast<int> (std::floor (budget)) - 4,
+                                                minimumIntegerDelay, maximumIntegerDelay);
+            const auto lastDelay = std::clamp (static_cast<int> (std::floor (budget)),
+                                               minimumIntegerDelay, maximumIntegerDelay);
+            for (int delay = firstDelay; delay <= lastDelay; ++delay)
             {
                 const auto fundamentalOmega = twoPi * fundamental->frequency
                                               / sampleRateFloat;
@@ -1752,10 +1862,7 @@ void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
                     const auto normalised = phaseError
                                             / (twoPi
                                                * static_cast<float> (mode.partial));
-                    const auto weight = mode.partial == 1
-                                            ? 40.0f
-                                            : 1.0f
-                                                  / static_cast<float> (mode.partial);
+                    const auto weight = mode.partial == 1 ? 40.0f : 1.0f;
                     score += weight * normalised * normalised;
                 }
                 if (score < bestScore)
@@ -1785,7 +1892,7 @@ void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
 
     const auto upperRegister = std::clamp (
         static_cast<float> (key.midiNote - 72) / 24.0f, 0.0f, 1.0f);
-    const auto cutoffRatio = 1.10f + 0.90f * upperRegister * upperRegister;
+    const auto cutoffRatio = radiationCutoffRatio + 0.90f * upperRegister * upperRegister;
     const auto radiationCutoff = std::min (
         0.40f * sampleRateFloat,
         key.strings.front().frequency * cutoffRatio);
@@ -2162,7 +2269,14 @@ void FeltPianoEngine::injectStrike (PianoKey& key, float velocity) noexcept
     const auto lateralVariation = hashToSignedFloat (key.keySeed, eventSeed + 37ULL);
     const auto asymmetryVariation = hashToSignedFloat (key.keySeed, eventSeed + 53ULL);
     const auto rangeDb = 18.0f + 24.0f * parameters.dynamics;
+    // Level trims for the measured voicing: a harder strike's extra upper
+    // partials already make it louder, and the bass's weak radiated
+    // fundamental (see radiationHighPass) is made up in its partials.
+    const auto brightnessTrim = -brightnessTrimDb * std::max (0.0f, texture - 0.516f);
+    const auto bassLift = bassLiftDb
+                          * std::clamp (static_cast<float> (52 - key.midiNote) / 16.0f, 0.0f, 1.0f);
     const auto levelDb = -3.0f - rangeDb * (1.0f - touch)
+                         + brightnessTrim + bassLift
                          + forceVariation * (0.25f + 0.75f * imperfection);
     const auto level = decibelsToGain (levelDb);
     const auto cutoffBase = 1400.0f * std::pow (2.0f, 1.55f * texture);
@@ -2338,10 +2452,11 @@ void FeltPianoEngine::injectStrike (PianoKey& key, float velocity) noexcept
         const auto modalShare = std::sqrt (stringWeightSquares[arrayIndex]);
         const auto upperRegister = std::clamp (
             static_cast<float> (key.midiNote - 72) / 24.0f, 0.0f, 1.0f);
-        const auto relativeCutoff = (1.45f + 0.40f * texture
+        const auto relativeCutoff = (hammerCutoffBase + 0.40f * texture
                                      + 0.12f * (1.0f - parameters.felt))
                                     * std::pow (2.0f,
                                                 0.25f * (0.50f - parameters.felt))
+                                    * std::pow (2.0f, hammerBrightnessOctaves * std::max (0.0f, texture - 0.516f))
                                     + 1.80f * upperRegister * upperRegister;
         const auto stringCutoff = std::min (
             cutoff * (1.0f + 1.80f * upperRegister * upperRegister),

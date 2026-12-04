@@ -80,7 +80,7 @@ private:
     static constexpr int maximumModes = 84;
     static constexpr int maximumPrimaryStrings = 3;
     static constexpr int maximumWaveguideDelaySamples = 4096;
-    static constexpr int waveguideDispersionSectionCount = 2;
+    static constexpr int waveguideDispersionSectionCount = 6;
     static constexpr int maximumHammerCombDelaySamples = 512;
     static constexpr int hammerContactSlotsPerKey = 2;
     static constexpr int transientSlotsPerKey = 4;
@@ -455,6 +455,10 @@ private:
     float dcOutputRight = 0.0f;
     float dcCoefficient = 0.0f;
     float tensionDcCoefficient = 0.0f;
+    // The soundboard radiates the lowest fundamentals weakly: in both
+    // references the bass's second partial is louder than its first.
+    Biquad radiationHighPassLeft {};
+    Biquad radiationHighPassRight {};
     float currentStereoWidth = 0.75f;
     // Realism split into its two halves, each 0..1 and 0 at the midpoint.
     float targetRealismDown = 0.0f;

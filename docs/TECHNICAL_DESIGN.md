@@ -82,7 +82,7 @@ folded digital waveguide with this round-trip topology:
 ```text
 integer delay
   -> fractional-delay tuning allpass
-  -> zero, one, or two first-order dispersion allpasses
+  -> zero to six first-order dispersion allpasses
   -> folded-nut sign inversion
   -> passive unison mixer
   -> one-pole frequency-dependent loss and sub-unity loop gain
@@ -97,18 +97,37 @@ f(p) = p f0 sqrt(1 + B p^2)
 ```
 
 with register-dependent `B`, deterministic per-key tuning, decay, and
-inharmonicity. The first eight available target partials guide the audible
-waveguide fit; they are not eight separately rendered oscillators. Integer
-delay, fractional tuning, and a shared dispersion coefficient are searched
-together. The fundamental receives the strongest phase-error weight and the
-remaining targets receive progressively smaller weights.
+inharmonicity. `B` is 1.4e-4 through the wound bass and rises 7.5 % per
+semitone above C3 (about 5e-4 near F4, 1.3e-3 near F5, 3e-3 near C7), as
+measured on a Steinhoff upright and the Iowa Steinway B with
+`Tools/refcompare.py` (FakePiano#10). The first sixteen available target
+partials guide the audible waveguide fit; they are not separately rendered
+oscillators. Integer delay, fractional tuning, and a shared dispersion
+coefficient are searched together: the coefficient in a coarse and then a fine
+pass, the integer delay only over the few values the phase budget at f0 allows
+(this search also runs at note-on after Imperfection moves). The fundamental
+receives the strongest phase-error weight; the other targets share equal weight.
 
-Two dispersion sections are used when the period is at least 10 samples, one
-when it is at least 6 samples, and none in loops too short for a useful section.
+Six dispersion sections are used for periods of 40-300 samples, four from 20,
+two from 10 (and in the low bass, below about 160 Hz), one from 6, and none in
+loops too short for a useful section. A cascade of identical first-order
+sections cannot follow `B p^2` out to the 20th-40th partial of a low bass
+string, so the bass measures about 0.5e-4 instead of the target; more sections
+did not help there and cost CPU.
+
 Natural and damped loop loss each combine a scalar gain with a one-pole filter.
-Their fit anchors the fundamental and highest available target among the first
-eight, giving upper partials a shorter decay without placing a bank of exposed
-sine resonators in the audio path.
+The natural fit anchors the fundamental and a frequency of max(3.5 kHz, 6 f0) on
+the measured partial-decay curve
+
+```text
+T60(f) = 0.3 + 6.5 / (1 + (f / 2500 Hz)^2)  seconds
+```
+
+scaled by the key's and string's decay factors, so partials below about 1 kHz
+lose 6-12 dB/s and only those above about 2.5 kHz fall quickly. One member of
+each unison (the weak string) has its T60 multiplied by 5.5 in the bass falling
+to 2.5 at the top, the others by 0.8: a fast "prompt" sound followed by a slow
+aftersound, the piano's double decay (late slopes of about -3 to -6 dB/s).
 
 Changing Imperfection while a key rings does not rebuild that active loop.
 Integer delay and allpass topology are latched until the key is clear, avoiding
@@ -139,7 +158,8 @@ only the separate sympathetic bank treats MIDI 89 and above as undamped.
 ## Hammer contact and expression
 
 Velocity maps independently to perceptual level and texture. Felt and velocity
-set a dark two-pole excitation cutoff, while a signed hammer-position comb
+set a two-pole excitation cutoff relative to f0 that opens by up to about two
+octaves from pp to ff, so a harder strike is brighter as in the references, while a signed hammer-position comb
 places physically motivated spectral cancellations. Seeded per-strike values
 alter force, hardness, lateral contact, and unison balance. Wider variation is
 bounded, chosen causally at the strike, and never becomes free-running random
@@ -166,6 +186,11 @@ feed-forward 512-sample history implements the strike-position comb without a
 time-varying element in the waveguide feedback loop. Lateral and asymmetry
 conditions redistribute force between unison members.
 
+The key-bed knock scales with velocity texture to the power 2.5, so it no longer
+masks a soft note's attack. Two level trims keep the voicing change from moving
+loudness: up to -5.5 dB at ff for the extra upper partials, and up to +8 dB at
+MIDI 36 (fading out by MIDI 52) for the weakly radiated bass fundamental.
+
 Randomness never uses a clock or `std::random_device`. A fixed patch seed is
 hashed with MIDI note and strike index, so equal parameters and event timing
 render bit-identically while successive strikes can still differ.
@@ -174,8 +199,13 @@ render bit-identically while successive strikes can still differ.
 
 Waveguide bridge force is the difference between each incoming and reflected
 wave. Per-key signed bridge weights combine the unison, after which normalized
-one- and two-pole radiation paths are blended 60/40. The same radiation shape
-is used for the quiet direct signal and the body drive.
+one- and two-pole radiation paths are blended 60/40, with their low-pass at
+3.5 f0 below MIDI 72 rising toward 4.4 f0 at the top (it was 1.1 f0, which
+left upper partials 15-25 dB under both references). The same radiation shape
+is used for the quiet direct signal and the body drive. The stereo output then
+passes a second-order 140 Hz high-pass (Q 0.65) for the soundboard's weak
+radiation of the lowest fundamentals: in both references a bass note's second
+partial is louder than its first.
 
 A broad peaking-EQ dip is centered at `2.05 f0` with Q 1.8. Its depth is -4 dB
 through MIDI 72, then smooth-fades to 0 dB by MIDI 90. Separate filter state is
