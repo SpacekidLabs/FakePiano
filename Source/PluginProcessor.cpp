@@ -11,31 +11,31 @@ constexpr auto stereoParameter = "stereo";
 constexpr auto outputParameter = "output";
 } // namespace
 
-UprightAudioProcessor::UprightAudioProcessor()
+FakePianoAudioProcessor::FakePianoAudioProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       parameterState (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
 }
 
-void UprightAudioProcessor::prepareToPlay (double newSampleRate, int)
+void FakePianoAudioProcessor::prepareToPlay (double newSampleRate, int)
 {
     updateEngineParameters();
     engine.prepare (newSampleRate);
     updateEngineParameters();
 }
 
-void UprightAudioProcessor::releaseResources()
+void FakePianoAudioProcessor::releaseResources()
 {
     engine.allNotesOff (true);
 }
 
-bool UprightAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+bool FakePianoAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     return layouts.getMainInputChannelSet().isDisabled()
            && layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
 }
 
-void UprightAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
+void FakePianoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                                                 juce::MidiBuffer& midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
@@ -71,71 +71,71 @@ void UprightAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     }
 }
 
-juce::AudioProcessorEditor* UprightAudioProcessor::createEditor()
+juce::AudioProcessorEditor* FakePianoAudioProcessor::createEditor()
 {
-    return new UprightAudioProcessorEditor (*this);
+    return new FakePianoAudioProcessorEditor (*this);
 }
 
-bool UprightAudioProcessor::hasEditor() const
+bool FakePianoAudioProcessor::hasEditor() const
 {
     return true;
 }
 
-const juce::String UprightAudioProcessor::getName() const
+const juce::String FakePianoAudioProcessor::getName() const
 {
     return JucePlugin_Name;
 }
 
-bool UprightAudioProcessor::acceptsMidi() const
+bool FakePianoAudioProcessor::acceptsMidi() const
 {
     return true;
 }
 
-bool UprightAudioProcessor::producesMidi() const
+bool FakePianoAudioProcessor::producesMidi() const
 {
     return false;
 }
 
-bool UprightAudioProcessor::isMidiEffect() const
+bool FakePianoAudioProcessor::isMidiEffect() const
 {
     return false;
 }
 
-double UprightAudioProcessor::getTailLengthSeconds() const
+double FakePianoAudioProcessor::getTailLengthSeconds() const
 {
     return 9.0;
 }
 
-int UprightAudioProcessor::getNumPrograms()
+int FakePianoAudioProcessor::getNumPrograms()
 {
     return 1;
 }
 
-int UprightAudioProcessor::getCurrentProgram()
+int FakePianoAudioProcessor::getCurrentProgram()
 {
     return 0;
 }
 
-void UprightAudioProcessor::setCurrentProgram (int)
+void FakePianoAudioProcessor::setCurrentProgram (int)
 {
 }
 
-const juce::String UprightAudioProcessor::getProgramName (int)
+const juce::String FakePianoAudioProcessor::getProgramName (int)
 {
     return "Felt Upright";
 }
 
-void UprightAudioProcessor::changeProgramName (int, const juce::String&)
+void FakePianoAudioProcessor::changeProgramName (int, const juce::String&)
 {
 }
 
-void UprightAudioProcessor::getStateInformation (juce::MemoryBlock& destinationData)
+void FakePianoAudioProcessor::getStateInformation (juce::MemoryBlock& destinationData)
 {
     if (auto xml = parameterState.copyState().createXml())
         copyXmlToBinary (*xml, destinationData);
 }
 
-void UprightAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+void FakePianoAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (parameterState.state.getType()))
@@ -143,19 +143,19 @@ void UprightAudioProcessor::setStateInformation (const void* data, int sizeInByt
 
 }
 
-juce::AudioProcessorValueTreeState& UprightAudioProcessor::getParameterState() noexcept
+juce::AudioProcessorValueTreeState& FakePianoAudioProcessor::getParameterState() noexcept
 {
     return parameterState;
 }
 
 const juce::AudioProcessorValueTreeState&
-UprightAudioProcessor::getParameterState() const noexcept
+FakePianoAudioProcessor::getParameterState() const noexcept
 {
     return parameterState;
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout
-UprightAudioProcessor::createParameterLayout()
+FakePianoAudioProcessor::createParameterLayout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     const juce::NormalisableRange<float> unitRange { 0.0f, 1.0f, 0.001f };
@@ -177,9 +177,9 @@ UprightAudioProcessor::createParameterLayout()
     return layout;
 }
 
-void UprightAudioProcessor::updateEngineParameters() noexcept
+void FakePianoAudioProcessor::updateEngineParameters() noexcept
 {
-    upright::FeltPianoParameters values;
+    fakepiano::FeltPianoParameters values;
     values.felt = parameterState.getRawParameterValue (feltParameter)->load();
     values.dynamics = parameterState.getRawParameterValue (dynamicsParameter)->load();
     values.mechanics = parameterState.getRawParameterValue (mechanicsParameter)->load();
@@ -189,7 +189,7 @@ void UprightAudioProcessor::updateEngineParameters() noexcept
     engine.setParameters (values);
 }
 
-void UprightAudioProcessor::handleMidiMessage (const juce::MidiMessage& message) noexcept
+void FakePianoAudioProcessor::handleMidiMessage (const juce::MidiMessage& message) noexcept
 {
     if (message.isNoteOn())
         engine.noteOn (message.getNoteNumber(), message.getFloatVelocity());
@@ -205,5 +205,5 @@ void UprightAudioProcessor::handleMidiMessage (const juce::MidiMessage& message)
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
-    return new UprightAudioProcessor();
+    return new FakePianoAudioProcessor();
 }

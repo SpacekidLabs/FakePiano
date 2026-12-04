@@ -5,7 +5,7 @@
 #include <array>
 #include <cstdint>
 
-namespace upright
+namespace fakepiano
 {
 struct FeltPianoParameters
 {
@@ -401,4 +401,4 @@ private:
     float tensionDcCoefficient = 0.0f;
     float currentStereoWidth = 0.75f;
 };
-} // namespace upright
+} // namespace fakepiano

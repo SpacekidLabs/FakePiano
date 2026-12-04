@@ -1,6 +1,6 @@
-# Upright
+# FakePiano
 
-Upright is a sample-free, procedural felt-upright instrument for macOS
+FakePiano is a sample-free, procedural felt-upright instrument for macOS
 (Apple Silicon and Intel). Version 0.6.0 synthesizes the hammer, strings, bridge,
 soundboard, sympathetic response, and close mechanical detail in real time.
 There is no sample player, recorded audio, white-noise excitation layer,
@@ -82,19 +82,19 @@ Requirements:
 ```
 
 The VST3 and CLAP bundles are written beneath
-`build/Upright_artefacts/RelWithDebInfo/`. They are not installed
+`build/FakePiano_artefacts/RelWithDebInfo/`. They are not installed
 automatically.
 
 To build the universal installer, run `scripts/make-pkg.sh`. It writes
-`build/pkg/Upright-<version>-universal.pkg`, which installs only:
+`build/pkg/FakePiano-<version>-universal.pkg`, which installs only:
 
-- `/Library/Audio/Plug-Ins/VST3/Upright.vst3`
-- `/Library/Audio/Plug-Ins/CLAP/Upright.clap`
+- `/Library/Audio/Plug-Ins/VST3/FakePiano.vst3`
+- `/Library/Audio/Plug-Ins/CLAP/FakePiano.clap`
 
 ## Deterministic reference render
 
 ```sh
-./build/UprightRender build/reference.wav
+./build/FakePianoRender build/reference.wav
 ```
 
 The renderer produces `build/reference.wav` and a matching

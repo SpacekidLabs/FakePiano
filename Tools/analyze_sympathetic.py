@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare aligned pedal-down and pedal-up sympathetic-resonance probes.
 
-Both WAVs are expected to come from UprightRender --sympathetic-probe.
+Both WAVs are expected to come from FakePianoRender --sympathetic-probe.
 The second must additionally use --pedal-up-reference. C3 and G3 donors remain
 physically held throughout every measurement window, so subtracting the two
 renders isolates pedal-enabled passive response rather than ordinary sustain.
@@ -475,7 +475,7 @@ def analyze(pedal_down_path: Path, pedal_up_path: Path) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Compare aligned Upright sympathetic pedal-down/up probes."
+        description="Compare aligned FakePiano sympathetic pedal-down/up probes."
     )
     parser.add_argument("pedal_down_wav", type=Path)
     parser.add_argument("pedal_up_reference_wav", type=Path)

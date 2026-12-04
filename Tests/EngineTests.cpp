@@ -27,13 +27,13 @@ struct TestContext
     }
 };
 
-std::vector<upright::StereoSample> renderSingleNote (float velocity,
+std::vector<fakepiano::StereoSample> renderSingleNote (float velocity,
                                                            bool sustain,
                                                            int samples = 96000)
 {
-    auto engine = std::make_unique<upright::FeltPianoEngine>();
+    auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
     engine->prepare (sampleRate);
-    std::vector<upright::StereoSample> result;
+    std::vector<fakepiano::StereoSample> result;
     result.reserve (static_cast<std::size_t> (samples));
 
     for (int sample = 0; sample < samples; ++sample)
@@ -51,7 +51,7 @@ std::vector<upright::StereoSample> renderSingleNote (float velocity,
     return result;
 }
 
-double rmsBetween (const std::vector<upright::StereoSample>& samples,
+double rmsBetween (const std::vector<fakepiano::StereoSample>& samples,
                    int start, int end)
 {
     start = std::clamp (start, 0, static_cast<int> (samples.size()));
@@ -67,7 +67,7 @@ double rmsBetween (const std::vector<upright::StereoSample>& samples,
 }
 
 double estimateFundamentalByCorrelation (
-    const std::vector<upright::StereoSample>& samples,
+    const std::vector<fakepiano::StereoSample>& samples,
     double rate,
     double expectedFrequency,
     int start,
@@ -118,16 +118,16 @@ double estimateFundamentalByCorrelation (
     return rate / (static_cast<double> (minimumLag) + refinedIndex);
 }
 
-using StrikeRender = std::vector<upright::StereoSample>;
+using StrikeRender = std::vector<fakepiano::StereoSample>;
 
 std::vector<StrikeRender> renderIsolatedStrikes (float imperfection,
                                                   int strikeCount = 6)
 {
-    upright::FeltPianoParameters parameters;
+    fakepiano::FeltPianoParameters parameters;
     parameters.mechanics = 0.0f;
     parameters.imperfection = imperfection;
 
-    auto engine = std::make_unique<upright::FeltPianoEngine>();
+    auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
     engine->setParameters (parameters);
     engine->prepare (sampleRate);
 
@@ -215,7 +215,7 @@ double meanSuccessiveStrikeDifference (const std::vector<StrikeRender>& strikes)
 
 void testSilenceAndFiniteOutput (TestContext& context)
 {
-    auto engine = std::make_unique<upright::FeltPianoEngine>();
+    auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
     engine->prepare (sampleRate);
     for (int sample = 0; sample < 4096; ++sample)
     {
@@ -229,12 +229,12 @@ void testSilenceAndFiniteOutput (TestContext& context)
 
 void testDeterminismAndReset (TestContext& context)
 {
-    auto first = std::make_unique<upright::FeltPianoEngine>();
-    auto second = std::make_unique<upright::FeltPianoEngine>();
+    auto first = std::make_unique<fakepiano::FeltPianoEngine>();
+    auto second = std::make_unique<fakepiano::FeltPianoEngine>();
     first->prepare (sampleRate);
     second->prepare (sampleRate);
 
-    std::vector<upright::StereoSample> initialPass;
+    std::vector<fakepiano::StereoSample> initialPass;
     initialPass.reserve (36000);
     for (int sample = 0; sample < 36000; ++sample)
     {
@@ -301,8 +301,8 @@ void testSustainAndDamping (TestContext& context)
 
 void testPersistentRestrike (TestContext& context)
 {
-    auto ringing = std::make_unique<upright::FeltPianoEngine>();
-    auto fresh = std::make_unique<upright::FeltPianoEngine>();
+    auto ringing = std::make_unique<fakepiano::FeltPianoEngine>();
+    auto fresh = std::make_unique<fakepiano::FeltPianoEngine>();
     ringing->prepare (sampleRate);
     fresh->prepare (sampleRate);
     double difference = 0.0;
@@ -357,8 +357,8 @@ void testFreshStrikeVariation (TestContext& context)
 
 void testOverlappingNoteOwnership (TestContext& context)
 {
-    auto held = std::make_unique<upright::FeltPianoEngine>();
-    auto released = std::make_unique<upright::FeltPianoEngine>();
+    auto held = std::make_unique<fakepiano::FeltPianoEngine>();
+    auto released = std::make_unique<fakepiano::FeltPianoEngine>();
     held->prepare (sampleRate);
     released->prepare (sampleRate);
     double heldEnergy = 0.0;
@@ -393,8 +393,8 @@ void testOverlappingNoteOwnership (TestContext& context)
 
 void testImmediateSilenceAndMonoWidth (TestContext& context)
 {
-    auto engine = std::make_unique<upright::FeltPianoEngine>();
-    upright::FeltPianoParameters parameters;
+    auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
+    fakepiano::FeltPianoParameters parameters;
     parameters.stereoWidth = 0.0f;
     engine->setParameters (parameters);
     engine->prepare (sampleRate);
@@ -426,7 +426,7 @@ void testSupportedSampleRates (TestContext& context)
     };
     for (const auto rate : rates)
     {
-        auto engine = std::make_unique<upright::FeltPianoEngine>();
+        auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
         engine->prepare (rate);
         engine->noteOn (36, 0.7f);
         float peak = 0.0f;
@@ -450,16 +450,16 @@ void testWaveguideFundamentalAcrossRates (TestContext& context)
     {
         for (const auto note : notes)
         {
-            upright::FeltPianoParameters parameters;
+            fakepiano::FeltPianoParameters parameters;
             parameters.imperfection = 0.0f;
             parameters.mechanics = 0.0f;
-            auto engine = std::make_unique<upright::FeltPianoEngine>();
+            auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
             engine->setParameters (parameters);
             engine->prepare (rate);
             engine->noteOn (note, 0.72f);
 
             const auto renderSamples = static_cast<int> (0.42 * rate);
-            std::vector<upright::StereoSample> rendered;
+            std::vector<fakepiano::StereoSample> rendered;
             rendered.reserve (static_cast<std::size_t> (renderSamples));
             bool finite = true;
             for (int sample = 0; sample < renderSamples; ++sample)
@@ -489,14 +489,14 @@ void testWaveguideFundamentalAcrossRates (TestContext& context)
 
 void testImperfectionRestoreAfterPrepare (TestContext& context)
 {
-    upright::FeltPianoParameters parameters;
+    fakepiano::FeltPianoParameters parameters;
     parameters.imperfection = 1.0f;
 
-    auto setBeforePrepare = std::make_unique<upright::FeltPianoEngine>();
+    auto setBeforePrepare = std::make_unique<fakepiano::FeltPianoEngine>();
     setBeforePrepare->setParameters (parameters);
     setBeforePrepare->prepare (sampleRate);
 
-    auto setAfterPrepare = std::make_unique<upright::FeltPianoEngine>();
+    auto setAfterPrepare = std::make_unique<fakepiano::FeltPianoEngine>();
     setAfterPrepare->prepare (sampleRate);
     setAfterPrepare->setParameters (parameters);
     setAfterPrepare->reset();
@@ -517,13 +517,13 @@ void testImperfectionRestoreAfterPrepare (TestContext& context)
 
 void testAttackIsStringDriven (TestContext& context)
 {
-    upright::FeltPianoParameters quietMechanics;
+    fakepiano::FeltPianoParameters quietMechanics;
     quietMechanics.mechanics = 0.0f;
-    upright::FeltPianoParameters loudMechanics = quietMechanics;
+    fakepiano::FeltPianoParameters loudMechanics = quietMechanics;
     loudMechanics.mechanics = 1.0f;
 
-    auto withoutMechanics = std::make_unique<upright::FeltPianoEngine>();
-    auto withMechanics = std::make_unique<upright::FeltPianoEngine>();
+    auto withoutMechanics = std::make_unique<fakepiano::FeltPianoEngine>();
+    auto withMechanics = std::make_unique<fakepiano::FeltPianoEngine>();
     withoutMechanics->setParameters (quietMechanics);
     withMechanics->setParameters (loudMechanics);
     withoutMechanics->prepare (sampleRate);
@@ -549,11 +549,11 @@ void testAttackIsStringDriven (TestContext& context)
 
 void testCausalSympatheticPedalCoupling (TestContext& context)
 {
-    upright::FeltPianoParameters parameters;
+    fakepiano::FeltPianoParameters parameters;
     parameters.mechanics = 0.0f;
 
-    auto pedalDown = std::make_unique<upright::FeltPianoEngine>();
-    auto pedalUp = std::make_unique<upright::FeltPianoEngine>();
+    auto pedalDown = std::make_unique<fakepiano::FeltPianoEngine>();
+    auto pedalUp = std::make_unique<fakepiano::FeltPianoEngine>();
     pedalDown->setParameters (parameters);
     pedalUp->setParameters (parameters);
     pedalDown->prepare (sampleRate);
@@ -633,11 +633,11 @@ void testCausalSympatheticPedalCoupling (TestContext& context)
 
 void testImmediateClearResetsExtendedResonators (TestContext& context)
 {
-    upright::FeltPianoParameters parameters;
+    fakepiano::FeltPianoParameters parameters;
     parameters.imperfection = 1.0f;
     parameters.mechanics = 1.0f;
 
-    auto engine = std::make_unique<upright::FeltPianoEngine>();
+    auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
     engine->setParameters (parameters);
     engine->prepare (sampleRate);
     engine->setSustainPedal (true);
@@ -674,18 +674,18 @@ void testImmediateClearResetsExtendedResonators (TestContext& context)
 
 void testExtendedFullPedalDenseStress (TestContext& context)
 {
-    upright::FeltPianoParameters parameters;
+    fakepiano::FeltPianoParameters parameters;
     parameters.imperfection = 1.0f;
     parameters.mechanics = 1.0f;
     parameters.stereoWidth = 1.0f;
     parameters.outputDb = 6.0f;
 
-    auto engine = std::make_unique<upright::FeltPianoEngine>();
+    auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
     engine->setParameters (parameters);
     engine->prepare (sampleRate);
     engine->setSustainPedal (true);
 
-    std::array<int, upright::FeltPianoEngine::maximumActiveKeys> batchNotes {};
+    std::array<int, fakepiano::FeltPianoEngine::maximumActiveKeys> batchNotes {};
     bool outputIsFinite = true;
     bool activeCapRespected = true;
     int maximumActive = 0;
@@ -698,11 +698,11 @@ void testExtendedFullPedalDenseStress (TestContext& context)
         if (phase == 0)
         {
             const auto pass = sample / batchPeriod;
-            for (int key = 0; key < upright::FeltPianoEngine::maximumActiveKeys; ++key)
+            for (int key = 0; key < fakepiano::FeltPianoEngine::maximumActiveKeys; ++key)
             {
-                const auto note = upright::FeltPianoEngine::minimumMidiNote
+                const auto note = fakepiano::FeltPianoEngine::minimumMidiNote
                                   + (key * 7 + pass * 11)
-                                        % upright::FeltPianoEngine::numberOfKeys;
+                                        % fakepiano::FeltPianoEngine::numberOfKeys;
                 batchNotes[static_cast<std::size_t> (key)] = note;
                 const auto velocity = 0.30f + 0.69f
                                                    * static_cast<float> ((key + pass * 3) % 11)
@@ -723,27 +723,27 @@ void testExtendedFullPedalDenseStress (TestContext& context)
         const auto active = engine->getActiveKeyCount();
         maximumActive = std::max (maximumActive, active);
         activeCapRespected = activeCapRespected
-                             && active <= upright::FeltPianoEngine::maximumActiveKeys;
+                             && active <= fakepiano::FeltPianoEngine::maximumActiveKeys;
     }
 
     context.expect (outputIsFinite, "extended dense full-pedal render remains finite");
     context.expect (peak > 1.0e-4f, "extended dense full-pedal render remains audible");
     context.expect (peak <= 1.0001f, "extended dense full-pedal render remains safety-bounded");
     context.expect (activeCapRespected
-                        && maximumActive == upright::FeltPianoEngine::maximumActiveKeys,
+                        && maximumActive == fakepiano::FeltPianoEngine::maximumActiveKeys,
                     "extended full-pedal load reaches but never changes the 32-key cap");
 }
 
 void testActiveKeyLimitAndBounds (TestContext& context)
 {
-    auto engine = std::make_unique<upright::FeltPianoEngine>();
+    auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
     engine->prepare (sampleRate);
-    for (int note = upright::FeltPianoEngine::minimumMidiNote;
-         note < upright::FeltPianoEngine::minimumMidiNote + 40;
+    for (int note = fakepiano::FeltPianoEngine::minimumMidiNote;
+         note < fakepiano::FeltPianoEngine::minimumMidiNote + 40;
          ++note)
         engine->noteOn (note, 0.7f);
 
-    context.expect (engine->getActiveKeyCount() == upright::FeltPianoEngine::maximumActiveKeys,
+    context.expect (engine->getActiveKeyCount() == fakepiano::FeltPianoEngine::maximumActiveKeys,
                     "active set is capped at 32 keys");
 
     float peak = 0.0f;
@@ -759,13 +759,13 @@ void testActiveKeyLimitAndBounds (TestContext& context)
 
 void testMaximumImperfectionStress (TestContext& context)
 {
-    upright::FeltPianoParameters parameters;
+    fakepiano::FeltPianoParameters parameters;
     parameters.imperfection = 1.0f;
     parameters.mechanics = 1.0f;
     parameters.stereoWidth = 1.0f;
     parameters.outputDb = 6.0f;
 
-    auto engine = std::make_unique<upright::FeltPianoEngine>();
+    auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
     engine->setParameters (parameters);
     engine->prepare (sampleRate);
     engine->setSustainPedal (true);
@@ -778,11 +778,11 @@ void testMaximumImperfectionStress (TestContext& context)
         if (sample == 0 || sample == 12000 || sample == 24000)
         {
             const auto pass = sample / 12000;
-            for (int key = 0; key < upright::FeltPianoEngine::maximumActiveKeys; ++key)
+            for (int key = 0; key < fakepiano::FeltPianoEngine::maximumActiveKeys; ++key)
             {
-                const auto note = upright::FeltPianoEngine::minimumMidiNote
+                const auto note = fakepiano::FeltPianoEngine::minimumMidiNote
                                   + (key * 7 + pass * 5)
-                                        % upright::FeltPianoEngine::numberOfKeys;
+                                        % fakepiano::FeltPianoEngine::numberOfKeys;
                 const auto velocity = 0.35f + 0.64f
                                                    * static_cast<float> ((key + pass) % 9) / 8.0f;
                 engine->noteOn (note, velocity);
@@ -803,7 +803,7 @@ void testMaximumImperfectionStress (TestContext& context)
                     "maximum-Imperfection +6 dB dense 48 kHz render remains finite");
     context.expect (peak > 1.0e-4f, "maximum-Imperfection stress render remains audible");
     context.expect (peak <= 1.0001f, "maximum-Imperfection stress render remains safety-bounded");
-    context.expect (engine->getActiveKeyCount() <= upright::FeltPianoEngine::maximumActiveKeys,
+    context.expect (engine->getActiveKeyCount() <= fakepiano::FeltPianoEngine::maximumActiveKeys,
                     "maximum-Imperfection stress render respects the active-key cap");
 }
 } // namespace
@@ -835,6 +835,6 @@ int main()
         return EXIT_FAILURE;
     }
 
-    std::cout << "All Upright engine tests passed\n";
+    std::cout << "All FakePiano engine tests passed\n";
     return EXIT_SUCCESS;
 }

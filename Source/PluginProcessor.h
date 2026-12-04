@@ -8,11 +8,11 @@
 #include <array>
 #include <atomic>
 
-class UprightAudioProcessor final : public juce::AudioProcessor
+class FakePianoAudioProcessor final : public juce::AudioProcessor
 {
 public:
-    UprightAudioProcessor();
-    ~UprightAudioProcessor() override = default;
+    FakePianoAudioProcessor();
+    ~FakePianoAudioProcessor() override = default;
 
     void prepareToPlay (double sampleRate, int maximumExpectedSamplesPerBlock) override;
     void releaseResources() override;
@@ -46,17 +46,17 @@ public:
     // so the keys move), the output peak since the last call, and the presets.
     juce::MidiKeyboardState& getKeyboardState() noexcept { return keyboardState; }
     float takePeak (int channel) noexcept { return peaks[static_cast<std::size_t> (channel)].exchange (0.0f); }
-    upright::PresetManager& getPresets() noexcept { return presets; }
+    fakepiano::PresetManager& getPresets() noexcept { return presets; }
 
 private:
     void updateEngineParameters() noexcept;
     void handleMidiMessage (const juce::MidiMessage& message) noexcept;
 
-    upright::FeltPianoEngine engine;
+    fakepiano::FeltPianoEngine engine;
     juce::AudioProcessorValueTreeState parameterState;
-    upright::PresetManager presets { parameterState };
+    fakepiano::PresetManager presets { parameterState };
     juce::MidiKeyboardState keyboardState;
     std::array<std::atomic<float>, 2> peaks {};
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (UprightAudioProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FakePianoAudioProcessor)
 };

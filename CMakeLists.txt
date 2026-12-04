@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Upright VERSION 0.6.0 LANGUAGES C CXX)
+project(FakePiano VERSION 0.6.0 LANGUAGES C CXX)
 
 include(CTest)
 
@@ -33,27 +33,27 @@ FetchContent_Declare(clap-juce-extensions
     GIT_TAG 3837f4a6ed2ab0ba46aba69ae5b7041c7c64ce74)
 FetchContent_MakeAvailable(clap-juce-extensions)
 
-add_library(UprightCore STATIC
+add_library(FakePianoCore STATIC
     Source/DSP/FeltPianoEngine.cpp
     Source/DSP/FeltPianoEngine.h
     Source/DSP/DeterministicRng.h)
 
-target_include_directories(UprightCore PUBLIC Source)
-target_compile_features(UprightCore PUBLIC cxx_std_20)
+target_include_directories(FakePianoCore PUBLIC Source)
+target_compile_features(FakePianoCore PUBLIC cxx_std_20)
 
 if(MSVC)
-    target_compile_options(UprightCore PRIVATE /W4)
+    target_compile_options(FakePianoCore PRIVATE /W4)
 else()
-    target_compile_options(UprightCore PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(FakePianoCore PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-juce_add_plugin(Upright
+juce_add_plugin(FakePiano
     COMPANY_NAME "SpaceKidLabs"
-    BUNDLE_ID "com.openfeltlab.upright"
+    BUNDLE_ID "com.openfeltlab.fakepiano"
     PLUGIN_MANUFACTURER_CODE OFLb
-    PLUGIN_CODE Uprt
+    PLUGIN_CODE FkPn
     FORMATS VST3
-    PRODUCT_NAME "Upright"
+    PRODUCT_NAME "FakePiano"
     DESCRIPTION "A sample-free procedural felt piano"
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
@@ -62,9 +62,9 @@ juce_add_plugin(Upright
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_CATEGORIES Instrument Synth)
 
-juce_generate_juce_header(Upright)
+juce_generate_juce_header(FakePiano)
 
-target_sources(Upright PRIVATE
+target_sources(FakePiano PRIVATE
     Source/PluginEditor.cpp
     Source/PluginEditor.h
     Source/PluginProcessor.cpp
@@ -73,47 +73,47 @@ target_sources(Upright PRIVATE
     Source/Presets.h
     Source/UI/KeyShapes.h)
 
-# The editor's piano, rendered in Blender by Tools/gui-render/upright_player.py
-juce_add_binary_data(UprightUiAssets SOURCES
+# The editor's piano, rendered in Blender by Tools/gui-render/fakepiano_player.py
+juce_add_binary_data(FakePianoUiAssets SOURCES
     Resources/ui/backdrop@2x.png
     Resources/ui/white-down@2x.png
     Resources/ui/black-down@2x.png)
 
-target_compile_definitions(Upright PUBLIC
+target_compile_definitions(FakePiano PUBLIC
     JUCE_REPORT_APP_USAGE=0
     JUCE_USE_CURL=0
     JUCE_WEB_BROWSER=0
     JUCE_VST3_CAN_REPLACE_VST2=0)
 
-target_link_libraries(Upright PRIVATE
-    UprightCore
-    UprightUiAssets
+target_link_libraries(FakePiano PRIVATE
+    FakePianoCore
+    FakePianoUiAssets
     juce::juce_audio_utils
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags)
 
-clap_juce_extensions_plugin(TARGET Upright
-    CLAP_ID "com.openfeltlab.upright"
+clap_juce_extensions_plugin(TARGET FakePiano
+    CLAP_ID "com.openfeltlab.fakepiano"
     CLAP_FEATURES instrument synthesizer stereo)
 
 if(APPLE)
-    add_custom_command(TARGET Upright_VST3 POST_BUILD
+    add_custom_command(TARGET FakePiano_VST3 POST_BUILD
         COMMAND /usr/bin/codesign --force --deep --sign -
-                "$<TARGET_BUNDLE_DIR:Upright_VST3>"
-        COMMENT "Ad-hoc signing Upright VST3 after manifest generation"
+                "$<TARGET_BUNDLE_DIR:FakePiano_VST3>"
+        COMMENT "Ad-hoc signing FakePiano VST3 after manifest generation"
         VERBATIM)
-    add_custom_command(TARGET Upright_CLAP POST_BUILD
+    add_custom_command(TARGET FakePiano_CLAP POST_BUILD
         COMMAND /usr/bin/codesign --force --deep --sign -
-                "$<TARGET_BUNDLE_DIR:Upright_CLAP>"
-        COMMENT "Ad-hoc signing Upright CLAP"
+                "$<TARGET_BUNDLE_DIR:FakePiano_CLAP>"
+        COMMENT "Ad-hoc signing FakePiano CLAP"
         VERBATIM)
 endif()
 
-add_executable(UprightRender
+add_executable(FakePianoRender
     Tools/OfflineRenderer.cpp)
-target_link_libraries(UprightRender PRIVATE
-    UprightCore
+target_link_libraries(FakePianoRender PRIVATE
+    FakePianoCore
     juce::juce_audio_formats
     juce::juce_audio_basics
     juce::juce_core
@@ -121,24 +121,24 @@ target_link_libraries(UprightRender PRIVATE
     juce::juce_recommended_warning_flags)
 
 # Saves a PNG of the editor, for checking the look without a DAW:
-#   UprightEditorSnapshot out.png [scale] [midi notes to hold...]
-add_executable(UprightEditorSnapshot
+#   FakePianoEditorSnapshot out.png [scale] [midi notes to hold...]
+add_executable(FakePianoEditorSnapshot
     Tools/EditorSnapshot.cpp)
-target_link_libraries(UprightEditorSnapshot PRIVATE
-    Upright
+target_link_libraries(FakePianoEditorSnapshot PRIVATE
+    FakePiano
     juce::juce_recommended_config_flags)
-target_include_directories(UprightEditorSnapshot PRIVATE
-    $<TARGET_PROPERTY:Upright,INCLUDE_DIRECTORIES>)
-target_compile_definitions(UprightEditorSnapshot PRIVATE
-    $<TARGET_PROPERTY:Upright,COMPILE_DEFINITIONS>)
+target_include_directories(FakePianoEditorSnapshot PRIVATE
+    $<TARGET_PROPERTY:FakePiano,INCLUDE_DIRECTORIES>)
+target_compile_definitions(FakePianoEditorSnapshot PRIVATE
+    $<TARGET_PROPERTY:FakePiano,COMPILE_DEFINITIONS>)
 
-add_executable(UprightBenchmark
+add_executable(FakePianoBenchmark
     Tools/EngineBenchmark.cpp)
-target_link_libraries(UprightBenchmark PRIVATE UprightCore)
+target_link_libraries(FakePianoBenchmark PRIVATE FakePianoCore)
 
 if(BUILD_TESTING)
-    add_executable(UprightTests
+    add_executable(FakePianoTests
         Tests/EngineTests.cpp)
-    target_link_libraries(UprightTests PRIVATE UprightCore)
-    add_test(NAME UprightEngineTests COMMAND UprightTests)
+    target_link_libraries(FakePianoTests PRIVATE FakePianoCore)
+    add_test(NAME FakePianoEngineTests COMMAND FakePianoTests)
 endif()

@@ -1,6 +1,6 @@
 #include "Presets.h"
 
-namespace upright
+namespace fakepiano
 {
 namespace
 {
@@ -24,7 +24,7 @@ constexpr std::array<FactoryPreset, 6> factory { {
 } };
 
 const juce::Identifier presetProperty { "preset" };
-constexpr auto fileExtension = ".uprightpreset";
+constexpr auto fileExtension = ".fakepianopreset";
 } // namespace
 
 PresetManager::PresetManager (juce::AudioProcessorValueTreeState& parameterState)
@@ -77,7 +77,7 @@ void PresetManager::loadUser (int index)
         return;
 
     const auto xml = juce::parseXML (userFiles[index]);
-    if (xml == nullptr || ! xml->hasTagName ("UprightPreset"))
+    if (xml == nullptr || ! xml->hasTagName ("FakePianoPreset"))
         return;
 
     std::array<float, 6> values {};
@@ -132,7 +132,7 @@ bool PresetManager::saveUser (const juce::String& rawName)
     if (! folder.createDirectory())
         return false;
 
-    juce::XmlElement xml ("UprightPreset");
+    juce::XmlElement xml ("FakePianoPreset");
     for (const auto* id : parameterIds)
     {
         const auto* parameter = state.getParameter (id);
@@ -148,7 +148,7 @@ bool PresetManager::saveUser (const juce::String& rawName)
 juce::File PresetManager::getUserFolder()
 {
     return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-        .getChildFile ("Audio/Presets/SpaceKidLabs/Upright");
+        .getChildFile ("Audio/Presets/SpaceKidLabs/FakePiano");
 }
 
 void PresetManager::setValues (const std::array<float, 6>& values)
@@ -173,4 +173,4 @@ void PresetManager::refreshUserFiles()
                                                 juce::String ("*") + fileExtension);
     userFiles.sort();
 }
-} // namespace upright
+} // namespace fakepiano

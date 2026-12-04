@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Analyze the long-note section of an Upright organicity probe.
+"""Analyze the long-note section of an FakePiano organicity probe.
 
-The expected probe layout is emitted by UprightRender --organic-probe:
+The expected probe layout is emitted by FakePianoRender --organic-probe:
 an 0.82-velocity C4 starts at 9.5 seconds and remains held for six seconds.
 This utility deliberately depends only on NumPy.  Its thresholds are engineering
 targets for this instrument's canonical felt-piano voicing, not universal
@@ -766,7 +766,7 @@ def analyze(path: Path, note_on: float) -> tuple[str, list[GateResult]]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Analyze the long C4 in an Upright --organic-probe render."
+        description="Analyze the long C4 in an FakePiano --organic-probe render."
     )
     parser.add_argument("wav", type=Path, help="stereo 32-bit float organic-probe WAV")
     parser.add_argument(

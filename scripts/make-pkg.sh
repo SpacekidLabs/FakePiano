@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Builds a universal (Apple Silicon + Intel) macOS installer for Upright:
-#   build/pkg/Upright-<version>-universal.pkg
+# Builds a universal (Apple Silicon + Intel) macOS installer for FakePiano:
+#   build/pkg/FakePiano-<version>-universal.pkg
 # It installs only the plug-ins:
-#   /Library/Audio/Plug-Ins/VST3/Upright.vst3
-#   /Library/Audio/Plug-Ins/CLAP/Upright.clap
+#   /Library/Audio/Plug-Ins/VST3/FakePiano.vst3
+#   /Library/Audio/Plug-Ins/CLAP/FakePiano.clap
 #
 # Usage: scripts/make-pkg.sh [--skip-build]
 #   JOBS=3 limits parallel compile jobs.
@@ -15,9 +15,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-NAME="Upright"
-TARGET="Upright"
-PKG_ID="com.openfeltlab.upright.pkg"
+NAME="FakePiano"
+TARGET="FakePiano"
+PKG_ID="com.openfeltlab.fakepiano.pkg"
 VERSION="$(sed -n 's/^project([A-Za-z]* VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)"
 BUILD_DIR="build/universal"
 BUNDLES="$BUILD_DIR/${TARGET}_artefacts/Release"

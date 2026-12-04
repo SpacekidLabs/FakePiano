@@ -47,7 +47,7 @@ juce::Image loadImage (const void* data, int size)
 } // namespace
 
 //==============================================================================
-class UprightAudioProcessorEditor::Style final : public juce::LookAndFeel_V4
+class FakePianoAudioProcessorEditor::Style final : public juce::LookAndFeel_V4
 {
 public:
     Style()
@@ -114,7 +114,7 @@ public:
 };
 
 //==============================================================================
-class UprightAudioProcessorEditor::Knob final : public juce::Component
+class FakePianoAudioProcessorEditor::Knob final : public juce::Component
 {
 public:
     Knob (juce::AudioProcessorValueTreeState& state, const juce::String& parameterId,
@@ -166,10 +166,10 @@ private:
 };
 
 //==============================================================================
-class UprightAudioProcessorEditor::PresetBox final : public juce::Component
+class FakePianoAudioProcessorEditor::PresetBox final : public juce::Component
 {
 public:
-    explicit PresetBox (upright::PresetManager& manager) : presets (manager) {}
+    explicit PresetBox (fakepiano::PresetManager& manager) : presets (manager) {}
 
     void paint (juce::Graphics& g) override
     {
@@ -223,11 +223,11 @@ public:
     }
 
 private:
-    upright::PresetManager& presets;
+    fakepiano::PresetManager& presets;
 };
 
 //==============================================================================
-class UprightAudioProcessorEditor::Meter final : public juce::Component
+class FakePianoAudioProcessorEditor::Meter final : public juce::Component
 {
 public:
     void push (float left, float right)
@@ -261,14 +261,14 @@ private:
 //==============================================================================
 // The rendered keyboard. Each key's outline comes from Blender, so a click lands
 // on the key it looks like, and a held key shows the pressed-down render.
-class UprightAudioProcessorEditor::Keys final : public juce::Component
+class FakePianoAudioProcessorEditor::Keys final : public juce::Component
 {
 public:
     explicit Keys (juce::MidiKeyboardState& keyboardState) : keyboard (keyboardState)
     {
         whiteDown = loadImage (BinaryData::whitedown2x_png, BinaryData::whitedown2x_pngSize);
         blackDown = loadImage (BinaryData::blackdown2x_png, BinaryData::blackdown2x_pngSize);
-        for (const auto& shape : upright::ui::keyShapes)
+        for (const auto& shape : fakepiano::ui::keyShapes)
             keys.push_back ({ shape.midi, shape.black, toPath (shape.points, shape.count),
                               toPath (shape.top, shape.topCount), toPath (shape.up, shape.upCount) });
     }
@@ -351,7 +351,7 @@ private:
         for (int i = 0; i < count; ++i)
         {
             const auto index = static_cast<std::size_t> (i);
-            const juce::Point<float> point { points[index][0], points[index][1] - upright::ui::keyBandTop };
+            const juce::Point<float> point { points[index][0], points[index][1] - fakepiano::ui::keyBandTop };
             if (i == 0)
                 path.startNewSubPath (point);
             else
@@ -365,8 +365,8 @@ private:
 
     static bool inRange (int midi) noexcept
     {
-        return midi >= upright::FeltPianoEngine::minimumMidiNote
-               && midi <= upright::FeltPianoEngine::maximumMidiNote;
+        return midi >= fakepiano::FeltPianoEngine::minimumMidiNote
+               && midi <= fakepiano::FeltPianoEngine::maximumMidiNote;
     }
 
     const Key* keyAt (juce::Point<float> point) const
@@ -410,10 +410,10 @@ private:
 };
 
 //==============================================================================
-class UprightAudioProcessorEditor::Content final : public juce::Component
+class FakePianoAudioProcessorEditor::Content final : public juce::Component
 {
 public:
-    Content (UprightAudioProcessor& processor, UprightAudioProcessorEditor& editor)
+    Content (FakePianoAudioProcessor& processor, FakePianoAudioProcessorEditor& editor)
         : backdrop (loadImage (BinaryData::backdrop2x_png, BinaryData::backdrop2x_pngSize)),
           presetBox (processor.getPresets()), keys (processor.getKeyboardState())
     {
@@ -449,7 +449,7 @@ public:
         // maker's name on the fallboard
         const auto centreX = static_cast<float> (getWidth()) * 0.5f;
         g.setColour (ink);
-        drawSpaced (g, "UPRIGHT", uiFont (15.0f, true), 9.0f, centreX, 224.0f);
+        drawSpaced (g, "FAKEPIANO", uiFont (15.0f, true), 9.0f, centreX, 224.0f);
         g.setColour (soft);
         drawSpaced (g, "SPACEKIDLABS", uiFont (9.0f), 3.0f, centreX, 239.0f);
     }
@@ -470,7 +470,7 @@ public:
             knobs[i]->setBounds (juce::roundToInt (16.0f + static_cast<float> (i) * (knobWidth + gap)),
                                  56, static_cast<int> (knobWidth), 112);
 
-        const auto bandTop = static_cast<int> (upright::ui::keyBandTop);
+        const auto bandTop = static_cast<int> (fakepiano::ui::keyBandTop);
         keys.setBounds (0, bandTop, getWidth(), getHeight() - bandTop);
     }
 
@@ -492,7 +492,7 @@ private:
 };
 
 //==============================================================================
-UprightAudioProcessorEditor::UprightAudioProcessorEditor (UprightAudioProcessor& owner)
+FakePianoAudioProcessorEditor::FakePianoAudioProcessorEditor (FakePianoAudioProcessor& owner)
     : AudioProcessorEditor (&owner), ownerProcessor (owner), style (std::make_unique<Style>())
 {
     setLookAndFeel (style.get());
@@ -508,31 +508,31 @@ UprightAudioProcessorEditor::UprightAudioProcessorEditor (UprightAudioProcessor&
     startTimerHz (30);
 }
 
-UprightAudioProcessorEditor::~UprightAudioProcessorEditor()
+FakePianoAudioProcessorEditor::~FakePianoAudioProcessorEditor()
 {
     stopTimer();
     setLookAndFeel (nullptr);
 }
 
-void UprightAudioProcessorEditor::paint (juce::Graphics& g)
+void FakePianoAudioProcessorEditor::paint (juce::Graphics& g)
 {
     g.fillAll (paper);
 }
 
-void UprightAudioProcessorEditor::resized()
+void FakePianoAudioProcessorEditor::resized()
 {
     content->setTransform (juce::AffineTransform::scale (
         static_cast<float> (getWidth()) / static_cast<float> (designWidth)));
 }
 
-void UprightAudioProcessorEditor::timerCallback()
+void FakePianoAudioProcessorEditor::timerCallback()
 {
     content->keys.refresh();
     content->meter.push (ownerProcessor.takePeak (0), ownerProcessor.takePeak (1));
     content->presetBox.repaint(); // the host may restore a session under us
 }
 
-void UprightAudioProcessorEditor::showSaveDialog()
+void FakePianoAudioProcessorEditor::showSaveDialog()
 {
     auto* window = new juce::AlertWindow ("Save sound", "Name your sound. It is kept with your presets.",
                                           juce::MessageBoxIconType::NoIcon, this);
@@ -541,7 +541,7 @@ void UprightAudioProcessorEditor::showSaveDialog()
     window->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
     window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
-    juce::Component::SafePointer<UprightAudioProcessorEditor> safe (this);
+    juce::Component::SafePointer<FakePianoAudioProcessorEditor> safe (this);
     window->enterModalState (true, juce::ModalCallbackFunction::create ([safe, window] (int result) {
                                  if (safe != nullptr && result == 1)
                                  {
@@ -553,12 +553,12 @@ void UprightAudioProcessorEditor::showSaveDialog()
                              true);
 }
 
-void UprightAudioProcessorEditor::showHelp()
+void FakePianoAudioProcessorEditor::showHelp()
 {
     auto label = std::make_unique<juce::Label>();
     label->setText ("Drag a knob up or down. Double-click puts it back.\n"
                     "Click the keys to play. Notes C2 to C7 sound.\n"
-                    "Your saved sounds go to Audio/Presets/SpaceKidLabs/Upright.",
+                    "Your saved sounds go to Audio/Presets/SpaceKidLabs/FakePiano.",
                     juce::dontSendNotification);
     label->setFont (uiFont (12.5f));
     label->setColour (juce::Label::textColourId, ink);

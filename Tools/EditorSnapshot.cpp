@@ -1,5 +1,5 @@
-// Saves a PNG of the Upright editor, for checking the look without a DAW.
-//   UprightEditorSnapshot out.png [scale] [midi notes to hold...]
+// Saves a PNG of the FakePiano editor, for checking the look without a DAW.
+//   FakePianoEditorSnapshot out.png [scale] [midi notes to hold...]
 #include <JuceHeader.h>
 
 #include "PluginProcessor.h"
@@ -8,12 +8,12 @@ int main (int argc, char* argv[])
 {
     if (argc < 2)
     {
-        std::cerr << "usage: UprightEditorSnapshot out.png [scale] [notes...]\n";
+        std::cerr << "usage: FakePianoEditorSnapshot out.png [scale] [notes...]\n";
         return 1;
     }
 
     const juce::ScopedJuceInitialiser_GUI gui;
-    UprightAudioProcessor processor;
+    FakePianoAudioProcessor processor;
     const auto scale = argc > 2 ? juce::String (argv[2]).getFloatValue() : 2.0f;
     for (int i = 3; i < argc; ++i)
         processor.getKeyboardState().noteOn (1, juce::String (argv[i]).getIntValue(), 1.0f);

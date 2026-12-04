@@ -4,7 +4,7 @@
 
 #include <array>
 
-namespace upright
+namespace fakepiano
 {
 // Factory sounds live in code; your own are XML files in the user folder.
 // The current name is kept in the parameter state, so it reloads with a session.
@@ -35,4 +35,4 @@ private:
     juce::Array<juce::File> userFiles;
     juce::Random random;
 };
-} // namespace upright
+} // namespace fakepiano
