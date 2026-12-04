@@ -624,11 +624,8 @@ void FeltPianoEngine::PianoKey::clearAudioState() noexcept
     directRadiationState2 = 0.0f;
     bodyRadiationState1 = 0.0f;
     bodyRadiationState2 = 0.0f;
-    returnRadiationState1 = 0.0f;
-    returnRadiationState2 = 0.0f;
     directH2Dip.clear();
     bodyH2Dip.clear();
-    returnH2Dip.clear();
     waveguideHammerPosition = 0.0f;
     quietSamples = 0;
 }
@@ -641,10 +638,21 @@ float FeltPianoEngine::SoundboardMode::process (float input) noexcept
     return output;
 }
 
+float FeltPianoEngine::SoundboardMode::processFeedback (float input) noexcept
+{
+    const auto output = coefficient1 * feedbackState1 + coefficient2 * feedbackState2
+                        + inputGain * input;
+    feedbackState2 = feedbackState1;
+    feedbackState1 = std::abs (output) < 1.0e-20f ? 0.0f : output;
+    return output;
+}
+
 void FeltPianoEngine::SoundboardMode::clear() noexcept
 {
     state1 = 0.0f;
     state2 = 0.0f;
+    feedbackState1 = 0.0f;
+    feedbackState2 = 0.0f;
 }
 
 float FeltPianoEngine::SympatheticMode::process (float input,
@@ -946,7 +954,10 @@ StereoSample FeltPianoEngine::processSample() noexcept
     float directLeft = 0.0f;
     float directRight = 0.0f;
     std::array<float, bridgeRegionCount> bridgeInputs {};
+    std::array<float, bridgeRegionCount> feedbackInputs {};
     float legacyBridgeBass = 0.0f;
+    float feedbackBridgeBass = 0.0f;
+    float feedbackBridgeTreble = 0.0f;
     float legacyBridgeTreble = 0.0f;
     float syntheticLeft = 0.0f;
     float syntheticRight = 0.0f;
@@ -982,18 +993,11 @@ StereoSample FeltPianoEngine::processSample() noexcept
             returnedBoardVelocity
                 += returnWeights[static_cast<std::size_t> (region)]
                    * soundboardReturnRegions[static_cast<std::size_t> (region)];
-        key.returnRadiationState1 += key.radiationCoefficient
-                                     * (returnedBoardVelocity
-                                        - key.returnRadiationState1);
-        key.returnRadiationState2 += key.radiationCoefficient
-                                     * (key.returnRadiationState1
-                                        - key.returnRadiationState2);
-        const auto returnedRadiation
-            = key.radiationNormalisation
-              * (0.60f * key.returnRadiationState1
-                 + 0.40f * key.returnRadiationState2);
-        const auto filteredBoardVelocity = key.returnH2Dip.process (
-            returnedRadiation);
+        // The board's velocity goes back to the strings unfiltered. The
+        // radiation low-pass and H2 dip are voicing for what the listener
+        // hears; on the return they added a second lag of up to ~110 degrees
+        // at the fundamental, so the "bridge" fed energy into some strings
+        // instead of absorbing it (held G#2/B2 grew without bound, FakePiano#10).
         std::array<float, maximumPrimaryStrings> stringExcitations {};
         for (auto& contact : key.hammerContacts)
         {
@@ -1010,6 +1014,7 @@ StereoSample FeltPianoEngine::processSample() noexcept
 
         float tonal = 0.0f;
         float bridgeTonal = 0.0f;
+        float rawBridgeTonal = 0.0f;
         float transverseTension = 0.0f;
         float incomingMean = 0.0f;
         float incomingWeight = 0.0f;
@@ -1056,7 +1061,7 @@ StereoSample FeltPianoEngine::processSample() noexcept
                                + string.currentLossPole * string.lossState;
             constexpr float bridgeMobility = 0.0005f;
             const auto returnedWave = bridgeMobility * string.bridgeWeight
-                                      * filteredBoardVelocity;
+                                      * returnedBoardVelocity;
             const auto reflected = std::clamp (
                 -string.currentLoopGain * string.lossState
                     + stringExcitations[static_cast<std::size_t> (stringIndex)]
@@ -1068,6 +1073,7 @@ StereoSample FeltPianoEngine::processSample() noexcept
             constexpr float waveguideRadiationScale = 300.0f;
             tonal += waveguideRadiationScale * bridgeForce * string.stringWeight;
             bridgeTonal += waveguideRadiationScale * bridgeForce * string.bridgeWeight;
+            rawBridgeTonal += waveguideRadiationScale * bridgeForce * string.bridgeWeight;
             const auto observationWeight = std::max (0.05f,
                                                       std::abs (string.stringWeight));
             hammerObservation += observationWeight
@@ -1139,20 +1145,27 @@ StereoSample FeltPianoEngine::processSample() noexcept
         key.panRight += panSmoothing * (key.targetPanRight - key.panRight);
         directLeft += keyOutput * key.panLeft;
         directRight += keyOutput * key.panRight;
-        const auto bridgeSignal = key.bridgeForceScale
-                                  * (0.88f * bridgeTonal
-                                     + 2.50f * mechanicalRegisterGain * mechanical
-                                     + (0.10f
-                                        + 0.25f * upperStrike * upperStrike)
-                                           * contactScale * contactBody
-                                     + longitudinal)
-                                  * 0.5f * (key.panLeft + key.panRight);
+        const auto keyScale = key.bridgeForceScale * 0.5f * (key.panLeft + key.panRight);
+        const auto otherDrive = 2.50f * mechanicalRegisterGain * mechanical
+                                + (0.10f + 0.25f * upperStrike * upperStrike)
+                                      * contactScale * contactBody
+                                + longitudinal;
+        const auto bridgeSignal = keyScale * (0.88f * bridgeTonal + otherDrive);
+        // The board's feedback copy takes the unfiltered bridge force: the
+        // radiation voicing lags up to ~55 degrees at the fundamental, and in
+        // the string/board loop that lag turns the bridge into a source.
+        const auto feedbackSignal = keyScale * (0.88f * rawBridgeTonal + otherDrive);
         const auto regionalWeights = bridgeRegionWeights (key.bridgePosition);
         for (int region = 0; region < bridgeRegionCount; ++region)
-            bridgeInputs[static_cast<std::size_t> (region)]
-                += bridgeSignal * regionalWeights[static_cast<std::size_t> (region)];
+        {
+            const auto weight = regionalWeights[static_cast<std::size_t> (region)];
+            bridgeInputs[static_cast<std::size_t> (region)] += bridgeSignal * weight;
+            feedbackInputs[static_cast<std::size_t> (region)] += feedbackSignal * weight;
+        }
         legacyBridgeBass += bridgeSignal * (1.0f - key.bridgePosition);
         legacyBridgeTreble += bridgeSignal * key.bridgePosition;
+        feedbackBridgeBass += feedbackSignal * (1.0f - key.bridgePosition);
+        feedbackBridgeTreble += feedbackSignal * key.bridgePosition;
 
         const auto instantaneousEnergy = tonal * tonal + mechanical * mechanical
                                          + longitudinal * longitudinal
@@ -1214,11 +1227,16 @@ StereoSample FeltPianoEngine::processSample() noexcept
 
     const auto sympatheticRadiationGain = 1.15f * (1.0f - down) * (1.0f + 0.8f * up);
     for (int region = 0; region < bridgeRegionCount; ++region)
-        bridgeInputs[static_cast<std::size_t> (region)]
-            += sympatheticRadiationGain
-               * sympatheticInputs[static_cast<std::size_t> (region)];
+    {
+        const auto sympathetic = sympatheticRadiationGain
+                                 * sympatheticInputs[static_cast<std::size_t> (region)];
+        bridgeInputs[static_cast<std::size_t> (region)] += sympathetic;
+        feedbackInputs[static_cast<std::size_t> (region)] += sympathetic;
+    }
     legacyBridgeBass += sympatheticRadiationGain * sympatheticLegacyBass;
     legacyBridgeTreble += sympatheticRadiationGain * sympatheticLegacyTreble;
+    feedbackBridgeBass += sympatheticRadiationGain * sympatheticLegacyBass;
+    feedbackBridgeTreble += sympatheticRadiationGain * sympatheticLegacyTreble;
 
     float bodyLeft = 0.0f;
     float bodyRight = 0.0f;
@@ -1243,7 +1261,26 @@ StereoSample FeltPianoEngine::processSample() noexcept
         bodyLeft += modalVelocity * mode.leftGain;
         bodyRight += modalVelocity * mode.rightGain;
 
-        const auto feedbackVelocity = modalVelocity * mode.feedbackParticipation;
+        // What the strings feel is a second copy of the same mode driven by
+        // the unfiltered bridge force and returned unfiltered: the drive and
+        // return then share one coupling and no extra phase, so the bridge
+        // can only take energy from the strings (FakePiano#10).
+        if (mode.feedbackParticipation <= 0.0f)
+            continue;
+        float regionalFeedbackInput = 0.0f;
+        for (int region = 0; region < bridgeRegionCount; ++region)
+            regionalFeedbackInput
+                += mode.regionCoupling[static_cast<std::size_t> (region)]
+                   * feedbackInputs[static_cast<std::size_t> (region)];
+        const auto feedbackInput
+            = 0.88f * (mode.legacyBassCoupling * feedbackBridgeBass
+                       + mode.legacyTrebleCoupling * feedbackBridgeTreble)
+              + 0.12f * regionalFeedbackInput;
+        const auto previousFeedbackDisplacement = mode.feedbackState1;
+        const auto feedbackDisplacement = mode.processFeedback (feedbackInput);
+        const auto feedbackVelocity = (feedbackDisplacement - previousFeedbackDisplacement)
+                                      * mode.velocityNormalisation
+                                      * mode.feedbackParticipation;
         nextSoundboardReturnBass
             += 0.88f * mode.legacyBassCoupling * feedbackVelocity;
         nextSoundboardReturnTreble
@@ -1787,7 +1824,6 @@ void FeltPianoEngine::configureKeyWaveguides (PianoKey& key) noexcept
     dip.a2 = (1.0f - dipAlpha / dipA) / dipA0;
     key.directH2Dip = dip;
     key.bodyH2Dip = dip;
-    key.returnH2Dip = dip;
     key.directRadiationState1 = 0.0f;
     key.directRadiationState2 = 0.0f;
     key.bodyRadiationState1 = 0.0f;

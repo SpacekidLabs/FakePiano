@@ -984,6 +984,33 @@ void testRealismChangeAppliesOnNextStrike (TestContext& context)
     }
     context.expect (identical, "a strike after moving Realism matches an engine prepared at that value");
 }
+void testEveryHeldNoteDecays (TestContext& context)
+{
+    // The string/soundboard loop must stay passive on every key: a held note
+    // falls at least 6 dB between 0.4-0.8 s and 2.5-3.0 s. Held G#2 and B2
+    // once grew without bound here (FakePiano#10).
+    for (const auto realism : { 0.5f, 1.0f })
+    {
+        for (int note = fakepiano::FeltPianoEngine::minimumMidiNote;
+             note <= fakepiano::FeltPianoEngine::maximumMidiNote; ++note)
+        {
+            auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
+            fakepiano::FeltPianoParameters parameters;
+            parameters.realism = realism;
+            engine->setParameters (parameters);
+            engine->prepare (sampleRate);
+            engine->noteOn (note, 0.8f);
+            std::vector<fakepiano::StereoSample> rendered (144000);
+            for (auto& sample : rendered)
+                sample = engine->processSample();
+            const auto early = rmsBetween (rendered, 19200, 38400);
+            const auto late = rmsBetween (rendered, 120000, 144000);
+            context.expect (late < early * 0.5,
+                            "held MIDI note " + std::to_string (note) + " decays at Realism "
+                                + std::to_string (realism));
+        }
+    }
+}
 } // namespace
 
 int main()
@@ -1010,6 +1037,7 @@ int main()
     testRealismSweepIsSmooth (context);
     testRealismExtremesStress (context);
     testRealismChangeAppliesOnNextStrike (context);
+    testEveryHeldNoteDecays (context);
 
     if (context.failures != 0)
     {

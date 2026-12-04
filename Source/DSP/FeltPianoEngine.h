@@ -347,13 +347,10 @@ private:
         float directRadiationState2 = 0.0f;
         float bodyRadiationState1 = 0.0f;
         float bodyRadiationState2 = 0.0f;
-        float returnRadiationState1 = 0.0f;
-        float returnRadiationState2 = 0.0f;
         float radiationCoefficient = 1.0f;
         float radiationNormalisation = 1.0f;
         Biquad directH2Dip {};
         Biquad bodyH2Dip {};
-        Biquad returnH2Dip {};
         float longitudinalAmount = 0.0f;
         float waveguideHammerPosition = 0.0f;
         int quietSamples = 0;
@@ -368,6 +365,8 @@ private:
         float inputGain = 0.0f;
         float state1 = 0.0f;
         float state2 = 0.0f;
+        float feedbackState1 = 0.0f; // copy driven by the unfiltered bridge force
+        float feedbackState2 = 0.0f;
         float leftGain = 0.0f;
         float rightGain = 0.0f;
         float velocityNormalisation = 1.0f;
@@ -377,6 +376,7 @@ private:
         float legacyTrebleCoupling = 1.0f;
 
         [[nodiscard]] float process (float input) noexcept;
+        [[nodiscard]] float processFeedback (float input) noexcept;
         void clear() noexcept;
     };
 

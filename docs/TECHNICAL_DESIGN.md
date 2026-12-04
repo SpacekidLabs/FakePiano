@@ -175,12 +175,12 @@ render bit-identically while successive strikes can still differ.
 Waveguide bridge force is the difference between each incoming and reflected
 wave. Per-key signed bridge weights combine the unison, after which normalized
 one- and two-pole radiation paths are blended 60/40. The same radiation shape
-is used for the quiet direct signal, the body drive, and the returned body
-velocity.
+is used for the quiet direct signal and the body drive.
 
 A broad peaking-EQ dip is centered at `2.05 f0` with Q 1.8. Its depth is -4 dB
 through MIDI 72, then smooth-fades to 0 dB by MIDI 90. Separate filter state is
-kept for direct radiation, soundboard drive, and soundboard return. This is a
+kept for direct radiation and soundboard drive; the soundboard return is
+unfiltered (see below). This is a
 voicing correction for the hollow H2 emphasis of a bare delay loop, not an
 attempt to remove the acoustic second partial.
 
@@ -191,19 +191,31 @@ map. The soundboard contains 48 irregular lower modes and 24 short modes from
 roughly 2.2-9 kHz. Output is modal velocity, not displacement, and each mode
 has separate signed left/right radiation shapes.
 
-The board also has an explicit causal return path. Its modal velocity is sent
-back through the same signed bass/treble and regional coupling coefficients
-used on input, yielding six return ports. Those ports are stored for one sample,
-interpolated at each key's bridge position, passed through that key's radiation
-and H2 filters, and injected into each string through the same per-string bridge
-weight. Bridge mobility is `0.0005`. Feedback participation is full for board
-modes through 1.4 kHz, smooth-fades to zero at 3.2 kHz, and is zero above that
-point; all 72 modes still contribute to stereo radiation.
+The board also has an explicit causal return path. What the strings feel is a
+second, feedback-only copy of every board mode below 3.2 kHz: the same
+frequency, decay and couplings, but driven by the *unfiltered* bridge force
+(plus the same mechanical, contact, longitudinal and sympathetic drive) instead
+of the radiation-voiced one. Its modal velocity is sent back through the same
+signed bass/treble and regional coupling coefficients used on input, yielding
+six return ports. Those ports are stored for one sample, interpolated at each
+key's bridge position and injected into each string, unfiltered, through the
+same per-string bridge weight. Bridge mobility is `0.0005`. Feedback
+participation is full for board modes through 1.4 kHz and smooth-fades to zero
+at 3.2 kHz; all 72 modes still contribute to stereo radiation.
 
-This matched drive/return topology is the v0.6 reciprocal modal-velocity
-soundboard approximation. It supplies body-dependent decay and inter-string
-exchange while retaining a one-sample causal boundary. It is not a measured
-bridge impedance or a claim of exact energy calibration.
+Drive and return therefore share one coupling with no added phase, so the
+bridge can only take energy from the strings. Until FakePiano#10 the return
+used the radiated board and passed back through the key's radiation low-pass
+and H2 dip; in the bass that low-pass sits at 1.1 f0, so drive plus return
+lagged up to ~110 degrees at the fundamental and the "bridge" fed energy into
+strings whose partials met a board mode (held G#2 and B2 grew without bound;
+about fifteen other keys were sustained artificially). The feedback copy costs
+about 1 % CPU. `testEveryHeldNoteDecays` guards every key at Realism 0.5 and 1.
+
+This matched drive/return topology is a reciprocal modal-velocity soundboard
+approximation. It supplies body-dependent decay and inter-string exchange
+while retaining a one-sample causal boundary. It is not a measured bridge
+impedance or a claim of exact energy calibration.
 
 ## Sympathetic and secondary strings
 
