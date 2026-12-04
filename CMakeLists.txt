@@ -71,7 +71,9 @@ target_sources(FakePiano PRIVATE
     Source/PluginProcessor.h
     Source/Presets.cpp
     Source/Presets.h
-    Source/UI/KeyShapes.h)
+    Source/UI/KeyShapes.h
+    Source/UI/UpdateBanner.cpp
+    Source/UI/UpdateBanner.h)
 
 # The editor's piano, rendered in Blender by Tools/gui-render/fakepiano_player.py
 juce_add_binary_data(FakePianoUiAssets SOURCES

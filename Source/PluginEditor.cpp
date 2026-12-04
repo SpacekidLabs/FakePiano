@@ -2,6 +2,7 @@
 
 #include "BinaryData.h"
 #include "UI/KeyShapes.h"
+#include "UI/UpdateBanner.h"
 
 namespace
 {
@@ -65,14 +66,19 @@ public:
         setColour (juce::TextEditor::outlineColourId, ink);
         setColour (juce::TextEditor::focusedOutlineColourId, felt);
         setColour (juce::TextButton::textColourOffId, ink);
-        setColour (juce::TextButton::textColourOnId, ink);
+        setColour (juce::TextButton::textColourOnId, card);
     }
 
     void drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour&,
                                bool over, bool down) override
     {
         const auto area = button.getLocalBounds().toFloat().reduced (0.75f);
-        g.setColour (down ? track : (over ? card : card.withAlpha (0.75f)));
+        // a toggled-on button (the update banner's "Get the update") is filled with its accent
+        if (button.getToggleState())
+            g.setColour (button.findColour (juce::TextButton::buttonOnColourId)
+                             .withMultipliedBrightness (down ? 0.85f : (over ? 1.1f : 1.0f)));
+        else
+            g.setColour (down ? track : (over ? card : card.withAlpha (0.75f)));
         g.fillRoundedRectangle (area, 6.0f);
         g.setColour (ink);
         g.drawRoundedRectangle (area, 6.0f, 1.5f);
@@ -446,6 +452,7 @@ public:
         realism = std::make_unique<Knob> (processor.getParameterState(), "realism",
                                           "REALISM", felt, true);
         addAndMakeVisible (*realism);
+        addChildComponent (updateBanner); // shows itself when a newer version is out
     }
 
     void paint (juce::Graphics& g) override
@@ -485,6 +492,10 @@ public:
 
         const auto bandTop = static_cast<int> (fakepiano::ui::keyBandTop);
         keys.setBounds (0, bandTop, getWidth(), getHeight() - bandTop);
+
+        // "Update available", bottom centre over the keys
+        updateBanner.setBounds (juce::Rectangle<int> (UpdateBanner::width, UpdateBanner::height)
+                                    .withCentre ({ getWidth() / 2, getHeight() - 36 }));
     }
 
     juce::TextButton previous { juce::String::fromUTF8 ("\xe2\x80\xb9") };
@@ -502,6 +513,7 @@ public:
 private:
     std::array<std::unique_ptr<Knob>, 6> knobs;
     std::unique_ptr<Knob> realism;
+    UpdateBanner updateBanner { "fakepiano", "FakePiano", JucePlugin_VersionString, felt };
 };
 
 //==============================================================================
