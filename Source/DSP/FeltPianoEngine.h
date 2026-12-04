@@ -322,6 +322,9 @@ private:
         bool active = false;
         bool keyDown = false;
         bool heldBySustain = false;
+        // Set when Imperfection or Realism changed since this key's string
+        // loops were built; the rebuild waits for the key's next fresh strike.
+        bool organicStale = false;
         float pitchPersonality = 0.0f;
         float decayPersonality = 0.0f;
         float inharmonicityPersonality = 0.0f;

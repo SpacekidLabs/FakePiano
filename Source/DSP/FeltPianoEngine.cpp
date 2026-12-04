@@ -688,6 +688,7 @@ void FeltPianoEngine::prepare (double newSampleRate, std::uint64_t newPatchSeed)
         configureKeyModes (key);
         configureKeyWaveguides (key);
         configureLongitudinalModes (key);
+        key.organicStale = false;
     }
 
     configureSoundboard();
@@ -774,11 +775,15 @@ void FeltPianoEngine::setParameters (const FeltPianoParameters& newParameters) n
     if (std::abs (parameters.stereoWidth - previousWidth) > 1.0e-5f || organicChanged)
         updateStereoPans();
 
+    // Rebuilding a key's string loops is expensive, and a moving knob sends a
+    // new value every block. Ringing keys only retune their modes (cheap);
+    // every key rebuilds its loops lazily, just before its next fresh strike.
     if (organicChanged)
         for (auto& key : keys)
         {
-            applyImperfectionToKeyModes (key, ! key.active);
-            applyImperfectionToWaveguides (key, ! key.active);
+            if (key.active)
+                applyImperfectionToKeyModes (key, false);
+            key.organicStale = true;
         }
 
     if (std::abs (parameters.mechanics - previousMechanics) > 1.0e-5f || organicChanged)
@@ -820,7 +825,16 @@ void FeltPianoEngine::noteOn (int midiNote, float velocity) noexcept
 
     if (! key.active)
     {
+        if (key.organicStale)
+        {
+            applyImperfectionToKeyModes (key, true);
+            applyImperfectionToWaveguides (key, true);
+            key.organicStale = false;
+        }
         key.clearAudioState();
+        // A silent key starts where its pan should be, not where it was.
+        key.panLeft = key.targetPanLeft;
+        key.panRight = key.targetPanRight;
         for (int index = 0; index < key.modeCount; ++index)
         {
             auto& mode = key.modes[static_cast<std::size_t> (index)];
@@ -941,9 +955,11 @@ StereoSample FeltPianoEngine::processSample() noexcept
     // and every scale below is exactly 1, so the model is untouched.
     realismDown += panSmoothing * (targetRealismDown - realismDown);
     realismUp += panSmoothing * (targetRealismUp - realismUp);
-    if (std::abs (targetRealismDown - realismDown) < 1.0e-6f)
+    // Snap once close: a float one-pole stalls a few 1e-5 short of a
+    // non-zero target, and a 1e-4 step in Realism is inaudible.
+    if (std::abs (targetRealismDown - realismDown) < 1.0e-4f)
         realismDown = targetRealismDown;
-    if (std::abs (targetRealismUp - realismUp) < 1.0e-6f)
+    if (std::abs (targetRealismUp - realismUp) < 1.0e-4f)
         realismUp = targetRealismUp;
     const auto down = realismDown;
     const auto up = realismUp;

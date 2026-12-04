@@ -946,6 +946,44 @@ void testRealismExtremesStress (TestContext& context)
         context.expect (peak <= 1.0001f, label + " dense render stays safety-bounded");
     }
 }
+void testRealismChangeAppliesOnNextStrike (TestContext& context)
+{
+    // Moving Realism only marks the string loops stale; a key rebuilds them
+    // on its next fresh strike. That strike must match an engine that was
+    // prepared at the new value from the start.
+    fakepiano::FeltPianoParameters target;
+    target.realism = 0.2f;
+
+    auto prepared = std::make_unique<fakepiano::FeltPianoEngine>();
+    prepared->setParameters (target);
+    prepared->prepare (sampleRate);
+
+    auto moved = std::make_unique<fakepiano::FeltPianoEngine>();
+    moved->setParameters (fakepiano::FeltPianoParameters {});
+    moved->prepare (sampleRate);
+    for (int step = 1; step <= 30; ++step)
+    {
+        auto parameters = target;
+        parameters.realism = 0.5f - 0.01f * static_cast<float> (step);
+        moved->setParameters (parameters);
+    }
+    moved->setParameters (target);
+    for (int sample = 0; sample < 48000; ++sample) // let the Realism smoothing settle
+        (void) moved->processSample();
+    moved->allNotesOff (true);
+    prepared->allNotesOff (true);
+
+    bool identical = true;
+    prepared->noteOn (57, 0.7f);
+    moved->noteOn (57, 0.7f);
+    for (int sample = 0; sample < 24000; ++sample)
+    {
+        const auto a = prepared->processSample();
+        const auto b = moved->processSample();
+        identical = identical && a.left == b.left && a.right == b.right;
+    }
+    context.expect (identical, "a strike after moving Realism matches an engine prepared at that value");
+}
 } // namespace
 
 int main()
@@ -971,6 +1009,7 @@ int main()
     testRealismMidpointIsUnchanged (context);
     testRealismSweepIsSmooth (context);
     testRealismExtremesStress (context);
+    testRealismChangeAppliesOnNextStrike (context);
 
     if (context.failures != 0)
     {
