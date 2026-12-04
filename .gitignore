@@ -5,3 +5,6 @@ __pycache__/
 *.py[cod]
 *.user
 *.xcuserstate
+refs/*
+!refs/SOURCES.md
+.venv/

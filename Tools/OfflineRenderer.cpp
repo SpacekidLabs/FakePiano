@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <iostream>
+#include <string>
 #include <memory>
 #include <vector>
 
@@ -196,6 +198,72 @@ bool writeMidiFile (const juce::File& file, const std::vector<Event>& events,
     auto stream = file.createOutputStream();
     return stream != nullptr && midi.writeTo (*stream, 0);
 }
+bool writeWav24 (const juce::File& file, const juce::AudioBuffer<float>& audio)
+{
+    file.deleteFile();
+    std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+    if (stream == nullptr)
+        return false;
+    juce::WavAudioFormat format;
+    const auto options = juce::AudioFormatWriterOptions {}
+                             .withSampleRate (sampleRate)
+                             .withChannelLayout (juce::AudioChannelSet::stereo())
+                             .withBitsPerSample (24);
+    auto writer = format.createWriterFor (stream, options);
+    return writer != nullptr && writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+}
+
+// Batch mode for Tools/refcompare.py: one held note per line of the list, each
+// on a fresh engine so notes never ring into each other. 48 kHz 24-bit WAV.
+//   line: name midi velocity seconds
+int renderList (const juce::String& listPath, const juce::String& outDirPath, float realism)
+{
+    const auto cwd = juce::File::getCurrentWorkingDirectory();
+    const auto outDir = cwd.getChildFile (outDirPath);
+    if (! outDir.createDirectory().wasOk())
+    {
+        std::cerr << "Could not create output directory: " << outDir.getFullPathName() << '\n';
+        return 1;
+    }
+    std::ifstream list (cwd.getChildFile (listPath).getFullPathName().toStdString());
+    std::string name;
+    int midi = 0;
+    float velocity = 0.0f, seconds = 0.0f;
+    int count = 0;
+    while (list >> name >> midi >> velocity >> seconds)
+    {
+        auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
+        auto parameters = engine->getParameters();
+        parameters.realism = realism;
+        engine->setParameters (parameters);
+        engine->prepare (sampleRate);
+
+        const auto lead = atSeconds (0.05);
+        const auto total = atSeconds (seconds);
+        juce::AudioBuffer<float> audio (2, total);
+        for (int i = 0; i < total; ++i)
+        {
+            if (i == lead)
+                engine->noteOn (midi, velocity);
+            const auto sample = engine->processSample();
+            if (! std::isfinite (sample.left) || ! std::isfinite (sample.right))
+            {
+                std::cerr << "non-finite output in " << name << " at sample " << i << '\n';
+                return 2;
+            }
+            audio.setSample (0, i, sample.left);
+            audio.setSample (1, i, sample.right);
+        }
+        if (! writeWav24 (outDir.getChildFile (juce::String (name) + ".wav"), audio))
+        {
+            std::cerr << "Could not write " << name << ".wav\n";
+            return 1;
+        }
+        ++count;
+    }
+    std::cout << "rendered " << count << " notes into " << outDir.getFullPathName() << '\n';
+    return count > 0 ? 0 : 1;
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -207,6 +275,10 @@ int main (int argc, char** argv)
     bool disableMechanics = false;
     float realism = 0.5f;
     juce::String outputPath;
+
+    if (argc >= 4 && juce::String (argv[1]) == "--notes")
+        return renderList (juce::String::fromUTF8 (argv[2]), juce::String::fromUTF8 (argv[3]),
+                           argc > 4 ? juce::String (argv[4]).getFloatValue() : 0.5f);
 
     for (int argument = 1; argument < argc; ++argument)
     {
@@ -243,7 +315,9 @@ int main (int argc, char** argv)
         {
             std::cerr << "Usage: FakePianoRender [output.wav]"
                          " [--organic-probe|--range-probe|--sympathetic-probe]"
-                         " [--pedal-up-reference] [--mechanics-off] [--realism 0..1]\n";
+                         " [--pedal-up-reference] [--mechanics-off] [--realism 0..1]\n"
+                         "       FakePianoRender --notes list.txt outdir [realism]"
+                         "   (list lines: name midi velocity seconds)\n";
             return 2;
         }
     }
