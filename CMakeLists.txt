@@ -71,6 +71,7 @@ target_sources(FakePiano PRIVATE
     Source/PluginProcessor.h
     Source/Presets.cpp
     Source/Presets.h
+    Source/PreparationState.h
     Source/UI/KeyShapes.h
     Source/UI/UpdateBanner.cpp
     Source/UI/UpdateBanner.h
@@ -157,6 +158,18 @@ if(APPLE)
     target_compile_definitions(FakePianoMtsCheck PRIVATE
         $<TARGET_PROPERTY:FakePiano,COMPILE_DEFINITIONS>)
 endif()
+
+# Saves and restores a prepared session and checks it sounds the same:
+#   FakePianoStateCheck
+add_executable(FakePianoStateCheck
+    Tools/StateCheck.cpp)
+target_link_libraries(FakePianoStateCheck PRIVATE
+    FakePiano
+    juce::juce_recommended_config_flags)
+target_include_directories(FakePianoStateCheck PRIVATE
+    $<TARGET_PROPERTY:FakePiano,INCLUDE_DIRECTORIES>)
+target_compile_definitions(FakePianoStateCheck PRIVATE
+    $<TARGET_PROPERTY:FakePiano,COMPILE_DEFINITIONS>)
 
 add_executable(FakePianoBenchmark
     Tools/EngineBenchmark.cpp)

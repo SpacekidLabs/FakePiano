@@ -1,3 +1,4 @@
+#include <string>
 #include "DSP/FeltPianoEngine.h"
 
 #include <algorithm>
@@ -17,13 +18,23 @@ int main (int argc, char** argv)
     constexpr int warmupBlocks = 375;
     constexpr int measuredBlocks = 1875;
 
-    // Optional first argument: Realism, 0..1 (default 0.5).
+    // Optional first argument: Realism, 0..1 (default 0.5). Optional second:
+    // "prepared" puts bolts, rubber and paper over the 32 keys (FakePiano#14).
     fakepiano::FeltPianoParameters parameters;
     if (argc > 1)
         parameters.realism = std::strtof (argv[1], nullptr);
     auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
     engine->setParameters (parameters);
     engine->prepare (sampleRate);
+    if (argc > 2 && std::string (argv[2]) == "prepared")
+    {
+        fakepiano::FeltPianoEngine::Preparations list {};
+        list[0] = { fakepiano::PreparationType::bolt, 36, 46, 0.10f, 1.0f };
+        list[1] = { fakepiano::PreparationType::rubber, 47, 57, 0.20f, 1.0f };
+        list[2] = { fakepiano::PreparationType::paper, 58, 67, 0.40f, 1.0f };
+        engine->setPreparations (list);
+        engine->setPrepareAmount (1.0f);
+    }
     for (int note = fakepiano::FeltPianoEngine::minimumMidiNote;
          note < fakepiano::FeltPianoEngine::minimumMidiNote
                     + fakepiano::FeltPianoEngine::maximumActiveKeys;

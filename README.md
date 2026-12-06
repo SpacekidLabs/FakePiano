@@ -7,6 +7,8 @@ There is no sample player, recorded audio, white-noise excitation layer, or
 convolution. At 50% Realism (the default) the sound is fully dry; above that, a
 small procedural room fades in.
 
+![FakePiano holding a C major chord](docs/fakepiano-editor.jpg)
+
 The primary string model is now a set of persistent, coupled digital
 waveguides. Each key owns two waveguide strings in MIDI 36-42 and three in MIDI
 43-96. Every loop combines an integer delay, fractional-delay tuning allpass,
@@ -58,7 +60,7 @@ The first milestone covers MIDI notes 36 through 96 (Ableton Live 12's C1-C6),
 uses simple sustain-pedal behavior, and targets 32 simultaneously sounding
 keys on a base Apple Silicon M1 at 48 kHz with a 128-sample buffer. The plugin
 targets universal (Apple Silicon and Intel) VST3, CLAP and AU instruments on macOS
-11 or later and ships with ten factory presets spread along Realism; Felt
+11 or later and ships with fourteen factory presets spread along Realism; Felt
 Upright (50%) is the canonical one.
 
 ## Build on macOS
@@ -145,6 +147,34 @@ be dragged directly into Ableton Live 12.
   Switching it changes the next strikes only; ringing notes carry on. Off is
   bit-identical to the piano without it. Saved with presets; the factory
   presets Felt Rail and Muted Room have it on.
+
+## Prepared piano
+
+Objects between the strings, Cage-style, modelled in the string loops (no
+samples, no output effect). Click **Prepare** in the top row to open the list;
+drag on it to set how much of the list is on the strings (0 % is the
+unprepared piano, bit-identical; that is every factory sound but the four
+below).
+
+![The preparation list](docs/fakepiano-preparations.jpg)
+
+- **Bolt / screw:** a point mass. An allpass comb at the object's place bends
+  every partial by its own amount (gong-like, inharmonic), and the bolt takes
+  energy away, so the note rings about 2.5 s at full amount.
+- **Rubber:** a lossy point damper. Partials with a node at the wedge pass;
+  the others die in a few trips: a short, pitched thud.
+- **Paper / foil:** a rattle. Past a gap the paper slaps the string, so only
+  hard notes buzz; soft ones are untouched.
+
+Each of the four rows takes an object, a key range (C1-C6), where it sits
+(from near the bridge to the middle of the string) and an amount. A key takes
+the first row that holds it; keys outside every row stay a normal piano. All
+three are passive in the loop (a held note always dies away, tested), the CPU
+cost is unchanged (32 keys, 0.50 ms per 128-sample block on an M1), and a
+retuned key (MTS-ESP) keeps its object. A change reaches a key on its next note
+from silence, so a ringing string never jumps. The list is saved with the
+session and with your presets. Factory sounds: Gamelan Bolts, Rubber Drums,
+Paper Buzz, Half Prepared.
 
 ## Microtonal tuning (MTS-ESP)
 

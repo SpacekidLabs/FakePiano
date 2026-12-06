@@ -50,9 +50,31 @@ private:
     float inputCoefficient = 0.5f;
 };
 
+// Prepared piano (FakePiano#14): an object between the strings of a range of
+// keys, at a point along them (a fraction of the speaking length).
+enum class PreparationType
+{
+    none = 0,
+    bolt,   // a bolt or screw: a point mass, inharmonic gong-like partials
+    rubber, // a rubber wedge: a lossy point damper, a pitched thud
+    paper   // paper or foil: a rattle that buzzes when played hard
+};
+
+struct Preparation
+{
+    PreparationType type = PreparationType::none;
+    int lowNote = 48;
+    int highNote = 55;
+    float position = 0.12f; // 0.02 .. 0.5 of the string from the bridge
+    float amount = 1.0f;    // 0 .. 1
+};
+
 class FeltPianoEngine
 {
 public:
+    static constexpr int maximumPreparations = 4;
+    using Preparations = std::array<Preparation, maximumPreparations>;
+
     static constexpr int minimumMidiNote = 36;
     static constexpr int maximumMidiNote = 96;
     static constexpr int numberOfKeys = maximumMidiNote - minimumMidiNote + 1;
@@ -75,6 +97,12 @@ public:
     // costs nothing at note-on. Returns true if the key had to be re-strung.
     bool tuneIdleKey (int midiNote, float frequency) noexcept;
     void setSustainPedal (bool isDown) noexcept;
+    // The preparation list, and the Prepare amount that scales all of it
+    // (0 = an unprepared piano, bit-identical to before). A key takes the
+    // first preparation whose range holds it; changes reach a key on its
+    // next strike from silence, so ringing strings never jump.
+    void setPreparations (const Preparations& newPreparations) noexcept;
+    void setPrepareAmount (float amount) noexcept { prepareAmount = clamp01 (amount); }
     // The upright's middle-pedal felt rail (FakePiano#15): a strip of felt
     // between the hammers and the strings. It changes the next strikes only;
     // strings already ringing carry on.
@@ -200,6 +228,23 @@ private:
         int damperOrder = 0;
         int dampingDelaySamples = 0;
 
+        // the object on this string, in the loop (all passive: the damper
+        // comb's gain is at most 1, the allpass comb's exactly 1, the rattle
+        // only ever takes away)
+        static constexpr int preparationHistorySize = maximumWaveguideDelaySamples;
+        std::array<float, preparationHistorySize> preparationHistory {};
+        PreparationType preparationType = PreparationType::none;
+        int preparationIndex = 0;
+        int preparationDelay = 1;
+        float preparationDamper = 0.0f;
+        float preparationAllpass = 0.0f;
+        float preparationKeep = 1.0f;
+        float preparationRattle = 0.0f;
+        float preparationGap = 1.0f;
+        std::uint32_t rattleNoise = 0x9e3779b9u;
+
+        [[nodiscard]] float prepare (float value) noexcept;
+        void clearPreparation() noexcept;
         [[nodiscard]] float readIncoming() noexcept;
         void writeReflected (float value) noexcept;
         void clear() noexcept;
@@ -444,6 +489,7 @@ private:
     void updateStereoPans() noexcept;
     void updateMechanicalGains() noexcept;
     void injectStrike (PianoKey& key, float velocity) noexcept;
+    void applyPreparation (PianoKey& key) noexcept;
     void startSyntheticVoice (PianoKey& key, float velocity) noexcept;
     void updateRealismTargets() noexcept;
     [[nodiscard]] float organicLevel() const noexcept;
@@ -473,6 +519,8 @@ private:
     std::uint64_t ageCounter = 0;
     bool sustainPedalDown = false;
     bool feltMute = false;
+    Preparations preparations {};
+    float prepareAmount = 0.0f;
     bool prepared = false;
     float radiusSmoothing = 0.0f;
     float energySmoothing = 0.0f;

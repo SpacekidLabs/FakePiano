@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "PreparationState.h"
 #include "PluginEditor.h"
 
 #include "libMTSClient.h"
@@ -13,6 +14,7 @@ constexpr auto stereoParameter = "stereo";
 constexpr auto outputParameter = "output";
 constexpr auto realismParameter = "realism";
 constexpr auto feltMuteParameter = "feltmute";
+constexpr auto prepareParameter = "prepare";
 } // namespace
 
 FakePianoAudioProcessor::FakePianoAudioProcessor()
@@ -20,10 +22,21 @@ FakePianoAudioProcessor::FakePianoAudioProcessor()
       parameterState (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
     mtsClient = MTS_RegisterClient();
+    parameterState.state.addListener (this);
+    publishPreparations();
+}
+
+void FakePianoAudioProcessor::publishPreparations()
+{
+    const auto list = fakepiano::preparation::read (parameterState.state);
+    const juce::SpinLock::ScopedLockType lock (preparationLock);
+    pendingPreparations = list;
+    preparationsChanged.store (true);
 }
 
 FakePianoAudioProcessor::~FakePianoAudioProcessor()
 {
+    parameterState.state.removeListener (this);
     if (mtsClient != nullptr)
         MTS_DeregisterClient (mtsClient);
 }
@@ -52,6 +65,15 @@ void FakePianoAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
     updateEngineParameters();
+    if (preparationsChanged.load())
+    {
+        const juce::SpinLock::ScopedTryLockType lock (preparationLock);
+        if (lock.isLocked())
+        {
+            engine.setPreparations (pendingPreparations);
+            preparationsChanged.store (false);
+        }
+    }
     keyboardState.processNextMidiBuffer (midiMessages, 0, buffer.getNumSamples(), true);
     tuneIdleKeys();
 
@@ -190,6 +212,8 @@ FakePianoAudioProcessor::createParameterLayout()
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { feltMuteParameter, 1 }, "Felt Mute", false));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { prepareParameter, 1 }, "Prepare", unitRange, 0.0f));
     return layout;
 }
 
@@ -207,6 +231,7 @@ void FakePianoAudioProcessor::updateEngineParameters() noexcept
     // the felt rail: the editor's lever (saved with the sound) or the middle pedal
     engine.setFeltMute (parameterState.getRawParameterValue (feltMuteParameter)->load() > 0.5f
                         || middlePedalDown);
+    engine.setPrepareAmount (parameterState.getRawParameterValue (prepareParameter)->load());
 }
 
 void FakePianoAudioProcessor::tuneIdleKeys() noexcept

@@ -469,6 +469,59 @@ void FeltPianoEngine::WaveguideString::writeReflected (float value) noexcept
         --primingSamples;
 }
 
+float FeltPianoEngine::WaveguideString::prepare (float value) noexcept
+{
+    constexpr int mask = preparationHistorySize - 1;
+    static_assert ((preparationHistorySize & mask) == 0, "the history is a power of two");
+    auto result = value;
+    switch (preparationType)
+    {
+        case PreparationType::rubber:
+        {
+            // a point damper: modes with a node at the object pass, the others
+            // lose up to the damper's share each trip (a passive comb)
+            const auto delayed = preparationHistory[static_cast<std::size_t> ((preparationIndex - preparationDelay) & mask)];
+            preparationHistory[static_cast<std::size_t> (preparationIndex)] = value;
+            result = value - 0.5f * preparationDamper * (value - delayed);
+            break;
+        }
+        case PreparationType::bolt:
+        {
+            // a point mass: an allpass comb bends each partial by its own
+            // amount (gong-like), and the bolt takes a little energy away
+            const auto delayed = preparationHistory[static_cast<std::size_t> ((preparationIndex - preparationDelay) & mask)];
+            const auto v = value - preparationAllpass * delayed;
+            preparationHistory[static_cast<std::size_t> (preparationIndex)] = v;
+            result = preparationKeep * (preparationAllpass * v + delayed);
+            break;
+        }
+        case PreparationType::paper:
+        {
+            // a rattle: past the gap the paper slaps the string; the part of
+            // the wave beyond it comes back only partly, and unevenly (a buzz)
+            const auto held = std::clamp (value, -preparationGap, preparationGap);
+            const auto excess = value - held;
+            if (excess != 0.0f)
+            {
+                rattleNoise = rattleNoise * 1664525u + 1013904223u;
+                const auto r = static_cast<float> (rattleNoise >> 8) * (1.0f / 16777216.0f);
+                result = held + excess * (1.0f - preparationRattle) * r;
+            }
+            break;
+        }
+        case PreparationType::none:
+            break;
+    }
+    preparationIndex = (preparationIndex + 1) & mask;
+    return result;
+}
+
+void FeltPianoEngine::WaveguideString::clearPreparation() noexcept
+{
+    preparationHistory.fill (0.0f);
+    preparationIndex = 0;
+}
+
 void FeltPianoEngine::WaveguideString::clear() noexcept
 {
     writeIndex = 0;
@@ -1175,6 +1228,7 @@ void FeltPianoEngine::noteOn (int midiNote, float velocity, float frequency) noe
     }
 
     auto& key = keys[static_cast<std::size_t> (midiNote - minimumMidiNote)];
+    const auto keyWasRinging = key.active;
     if (! key.active && getActiveKeyCount() >= maximumActiveKeys)
         if (auto* victim = chooseKeyToSteal(); victim != nullptr)
             victim->clearAudioState();
@@ -1210,6 +1264,8 @@ void FeltPianoEngine::noteOn (int midiNote, float velocity, float frequency) noe
     key.lastVelocity = velocity;
     key.age = ++ageCounter;
     setNaturalDecay (key);
+    if (! keyWasRinging) // a ringing key keeps its object until it falls silent
+        applyPreparation (key);
     injectStrike (key, velocity);
     if (targetRealismDown > 0.0f || realismDown > 0.0f)
         startSyntheticVoice (key, velocity);
@@ -1435,8 +1491,10 @@ StereoSample FeltPianoEngine::processSample() noexcept
             string.currentLossPole += radiusSmoothing
                                       * (string.targetLossPole
                                          - string.currentLossPole);
-            const auto coupled = string.incoming
-                                 + coupling * (incomingMean - string.incoming);
+            auto coupled = string.incoming
+                           + coupling * (incomingMean - string.incoming);
+            if (string.preparationType != PreparationType::none)
+                coupled = string.prepare (coupled);
             string.lossState = (1.0f - string.currentLossPole) * coupled
                                + string.currentLossPole * string.lossState;
             constexpr float bridgeMobility = 0.0005f;
@@ -2901,6 +2959,51 @@ void FeltPianoEngine::injectStrike (PianoKey& key, float velocity) noexcept
     contact->maximumContactSamples = 3 * contact->contactSamples
                                      + contact->maximumDelaySamples + 4;
     contact->active = true;
+}
+
+void FeltPianoEngine::setPreparations (const Preparations& newPreparations) noexcept
+{
+    preparations = newPreparations;
+}
+
+void FeltPianoEngine::applyPreparation (PianoKey& key) noexcept
+{
+    // the first preparation whose range holds this key, scaled by Prepare
+    const Preparation* found = nullptr;
+    if (prepareAmount > 0.0f)
+        for (const auto& preparation : preparations)
+            if (preparation.type != PreparationType::none && preparation.amount > 0.0f
+                && key.midiNote >= std::min (preparation.lowNote, preparation.highNote)
+                && key.midiNote <= std::max (preparation.lowNote, preparation.highNote))
+            {
+                found = &preparation;
+                break;
+            }
+    const auto amount = found != nullptr ? clamp01 (found->amount) * prepareAmount : 0.0f;
+    for (int stringIndex = 0; stringIndex < key.stringCount; ++stringIndex)
+    {
+        auto& string = key.strings[static_cast<std::size_t> (stringIndex)];
+        const auto type = found != nullptr ? found->type : PreparationType::none;
+        if (type != PreparationType::none || string.preparationType != PreparationType::none)
+            string.clearPreparation();
+        string.preparationType = type;
+        if (type == PreparationType::none)
+            continue;
+        const auto period = static_cast<float> (sampleRate) / std::max (20.0f, string.frequency);
+        const auto position = std::clamp (found->position, 0.02f, 0.5f);
+        // a hair apart on each string of a unison, as a wedge or a bolt sits
+        const auto spread = 1.0f + 0.03f * static_cast<float> (stringIndex - 1);
+        string.preparationDelay = std::clamp (static_cast<int> (std::lround (position * spread * period)),
+                                              1, WaveguideString::preparationHistorySize - 1);
+        string.preparationDamper = 0.04f + 0.14f * amount;
+        string.preparationAllpass = 0.75f * amount;
+        // the bolt shortens the ring to about 2.5 s at full amount
+        const auto boltSeconds = 2.5f + 20.0f * (1.0f - amount);
+        string.preparationKeep = std::pow (10.0f, -3.0f / (boltSeconds * std::max (20.0f, string.frequency)));
+        string.preparationRattle = 0.9f * amount;
+        // the wave reaches about 0.0003 soft, 0.0007 mid and 0.003 hard
+        string.preparationGap = 0.0011f * (1.4f - 0.6f * amount);
+    }
 }
 
 void FeltPianoEngine::beginDamping (PianoKey& key, bool addDamperNoise) noexcept

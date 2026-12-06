@@ -1119,6 +1119,107 @@ void testFeltMutePresetsSitLevel (TestContext& context)
     context.expect (std::abs (railDb) < 2.5 && std::abs (roomDb) < 2.5, "felt mute presets sit level");
 }
 
+std::vector<fakepiano::StereoSample> renderPrepared (fakepiano::PreparationType type, int low, int high,
+                                                     float amount, int note, float velocity,
+                                                     double seconds = 3.0, bool hold = true)
+{
+    auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
+    engine->prepare (sampleRate);
+    fakepiano::FeltPianoEngine::Preparations list {};
+    list[0] = { type, low, high, 0.12f, 1.0f };
+    engine->setPreparations (list);
+    engine->setPrepareAmount (amount);
+    engine->setSustainPedal (hold);
+    std::vector<fakepiano::StereoSample> output;
+    const auto total = static_cast<int> (seconds * sampleRate);
+    output.reserve (static_cast<std::size_t> (total));
+    for (int sample = 0; sample < total; ++sample)
+    {
+        if (sample == 0)
+            engine->noteOn (note, velocity);
+        output.push_back (engine->processSample());
+    }
+    return output;
+}
+
+bool sameOutput (const std::vector<fakepiano::StereoSample>& a, const std::vector<fakepiano::StereoSample>& b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (a[i].left != b[i].left || a[i].right != b[i].right)
+            return false;
+    return true;
+}
+
+void testPreparedPiano (TestContext& context)
+{
+    using fakepiano::PreparationType;
+    const auto plain = renderPrepared (PreparationType::none, 48, 55, 0.0f, 50, 0.7f);
+
+    // Prepare at 0, whatever the list holds, is the piano as it was
+    context.expect (sameOutput (plain, renderPrepared (PreparationType::bolt, 48, 55, 0.0f, 50, 0.7f)),
+                    "Prepare at 0 renders bit-identically to an unprepared piano");
+    // keys outside every range stay a normal piano
+    context.expect (sameOutput (plain, renderPrepared (PreparationType::bolt, 60, 67, 1.0f, 50, 0.7f)),
+                    "keys outside the prepared range are untouched");
+
+    auto db = [] (const std::vector<fakepiano::StereoSample>& x, double from, double to) {
+        return 20.0 * std::log10 (std::max (1.0e-12, rmsBetween (x, static_cast<int> (from * sampleRate),
+                                                                   static_cast<int> (to * sampleRate))));
+    };
+
+    // bolts: a different, shorter ring that still dies away (no runaway)
+    const auto bolt = renderPrepared (PreparationType::bolt, 48, 55, 1.0f, 50, 0.7f);
+    const auto boltFall = db (bolt, 0.4, 0.8) - db (bolt, 2.5, 3.0);
+    const auto plainFall = db (plain, 0.4, 0.8) - db (plain, 2.5, 3.0);
+    std::cout << "prepared: bolt falls " << boltFall << " dB (plain " << plainFall << ")\n";
+    context.expect (! sameOutput (plain, bolt) && boltFall > plainFall + 3.0 && boltFall > 6.0,
+                    "a bolt rings shorter than the open string and dies away");
+
+    // rubber: a short thud
+    const auto rubber = renderPrepared (PreparationType::rubber, 48, 55, 1.0f, 50, 0.7f);
+    const auto thud = db (plain, 0.5, 1.0) - db (rubber, 0.5, 1.0);
+    std::cout << "prepared: rubber " << thud << " dB under the open string at 0.5-1 s\n";
+    context.expect (thud > 15.0, "rubber damps the note to a short thud");
+
+    // paper: nothing when soft, a buzz when hard
+    const auto softPlain = renderPrepared (PreparationType::none, 60, 72, 0.0f, 64, 0.3f, 1.0);
+    const auto softPaper = renderPrepared (PreparationType::paper, 60, 72, 1.0f, 64, 0.3f, 1.0);
+    const auto hardPlain = renderPrepared (PreparationType::none, 60, 72, 0.0f, 64, 1.0f, 1.0);
+    const auto hardPaper = renderPrepared (PreparationType::paper, 60, 72, 1.0f, 64, 1.0f, 1.0);
+    context.expect (sameOutput (softPlain, softPaper), "paper stays silent on a soft note");
+    context.expect (! sameOutput (hardPlain, hardPaper), "paper buzzes on a hard note");
+
+    // stress: every object over the whole keyboard, dense chords, pedal down
+    auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
+    engine->prepare (sampleRate);
+    fakepiano::FeltPianoEngine::Preparations list {};
+    list[0] = { PreparationType::bolt, 36, 52, 0.08f, 1.0f };
+    list[1] = { PreparationType::rubber, 53, 64, 0.30f, 1.0f };
+    list[2] = { PreparationType::paper, 65, 96, 0.50f, 1.0f };
+    engine->setPreparations (list);
+    engine->setPrepareAmount (1.0f);
+    engine->setSustainPedal (true);
+    auto finite = true;
+    float peak = 0.0f, early = 0.0f, late = 0.0f;
+    for (int sample = 0; sample < static_cast<int> (6.0 * sampleRate); ++sample)
+    {
+        if (sample % 9600 == 0 && sample < static_cast<int> (2.0 * sampleRate))
+            for (const auto note : { 36, 43, 48, 55, 60, 64, 67, 72, 79, 84, 91, 96 })
+                engine->noteOn (note + (sample / 9600) % 3, 1.0f);
+        const auto x = engine->processSample();
+        finite = finite && std::isfinite (x.left) && std::isfinite (x.right);
+        peak = std::max (peak, std::abs (x.left));
+        if (sample > static_cast<int> (2.5 * sampleRate) && sample < static_cast<int> (3.0 * sampleRate))
+            early = std::max (early, std::abs (x.left));
+        if (sample > static_cast<int> (5.5 * sampleRate))
+            late = std::max (late, std::abs (x.left));
+    }
+    std::cout << "prepared stress: peak " << peak << ", 2.5-3 s " << early << ", 5.5-6 s " << late << '\n';
+    context.expect (finite && peak < 1.0f && late < early, "prepared keys stay finite and never grow");
+}
+
 void testEveryHeldNoteDecays (TestContext& context)
 {
     // The string/soundboard loop must stay passive on every key: a held note
@@ -1252,6 +1353,7 @@ int main()
     testRetunedKeys (context);
     testFeltMute (context);
     testFeltMutePresetsSitLevel (context);
+    testPreparedPiano (context);
 
     if (context.failures != 0)
     {

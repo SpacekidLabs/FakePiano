@@ -10,7 +10,8 @@
 
 struct MTSClient; // MTS-ESP, ThirdParty/mts-esp/libMTSClient.h
 
-class FakePianoAudioProcessor final : public juce::AudioProcessor
+class FakePianoAudioProcessor final : public juce::AudioProcessor,
+                                       private juce::ValueTree::Listener
 {
 public:
     FakePianoAudioProcessor();
@@ -58,6 +59,15 @@ public:
 
 private:
     void updateEngineParameters() noexcept;
+    // the preparation list, from the state tree to the audio thread
+    void publishPreparations();
+    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override { publishPreparations(); }
+    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override { publishPreparations(); }
+    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override { publishPreparations(); }
+    void valueTreeRedirected (juce::ValueTree&) override { publishPreparations(); }
+    juce::SpinLock preparationLock;
+    fakepiano::FeltPianoEngine::Preparations pendingPreparations {};
+    std::atomic<bool> preparationsChanged { false };
     void handleMidiMessage (const juce::MidiMessage& message) noexcept;
     void tuneIdleKeys() noexcept;
 

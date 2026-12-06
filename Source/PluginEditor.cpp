@@ -1,6 +1,7 @@
 #include "PluginEditor.h"
 
 #include "BinaryData.h"
+#include "PreparationState.h"
 #include "UI/KeyShapes.h"
 #include "UI/UpdateBanner.h"
 
@@ -67,7 +68,28 @@ public:
         setColour (juce::TextEditor::focusedOutlineColourId, felt);
         setColour (juce::TextButton::textColourOffId, ink);
         setColour (juce::TextButton::textColourOnId, card);
+        setColour (juce::ComboBox::backgroundColourId, card);
+        setColour (juce::ComboBox::textColourId, ink);
+        setColour (juce::ComboBox::outlineColourId, ink);
+        setColour (juce::ComboBox::arrowColourId, ink);
+        setColour (juce::Slider::backgroundColourId, track);
+        setColour (juce::Slider::trackColourId, felt);
+        setColour (juce::Slider::thumbColourId, ink);
+        setColour (juce::Slider::textBoxTextColourId, ink);
+        setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        setColour (juce::Label::textColourId, ink);
     }
+
+    void drawCallOutBoxBackground (juce::CallOutBox&, juce::Graphics& g, const juce::Path& path,
+                                   juce::Image&) override
+    {
+        g.setColour (paper);
+        g.fillPath (path);
+        g.setColour (ink);
+        g.strokePath (path, juce::PathStrokeType (1.5f));
+    }
+
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return uiFont (12.0f); }
 
     void drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour&,
                                bool over, bool down) override
@@ -480,13 +502,188 @@ private:
 };
 
 //==============================================================================
+// The preparation list (FakePiano#14): four rows of an object, the keys it
+// sits on, where along the strings, and how much. Writes straight to the
+// state tree; the processor hands it to the audio thread.
+class FakePianoAudioProcessorEditor::PreparationPanel final : public juce::Component
+{
+public:
+    static constexpr int rowCount = fakepiano::FeltPianoEngine::maximumPreparations;
+
+    explicit PreparationPanel (juce::ValueTree state)
+        : tree (fakepiano::preparation::getOrCreate (state))
+    {
+        namespace prep = fakepiano::preparation;
+        for (int r = 0; r < rowCount; ++r)
+        {
+            auto& row = rows[static_cast<std::size_t> (r)];
+            auto item = tree.getChild (r);
+            row.type.addItemList (prep::typeNames(), 1);
+            row.type.setSelectedItemIndex (static_cast<int> (item.getProperty (prep::typeId, 0)), juce::dontSendNotification);
+            row.type.onChange = [item, &row] () mutable {
+                item.setProperty (fakepiano::preparation::typeId, row.type.getSelectedItemIndex(), nullptr);
+            };
+            for (auto* box : { &row.low, &row.high })
+                for (int note = fakepiano::FeltPianoEngine::minimumMidiNote;
+                     note <= fakepiano::FeltPianoEngine::maximumMidiNote; ++note)
+                    box->addItem (juce::MidiMessage::getMidiNoteName (note, true, true, 3), note);
+            row.low.setSelectedId (static_cast<int> (item.getProperty (prep::lowId, 48)), juce::dontSendNotification);
+            row.high.setSelectedId (static_cast<int> (item.getProperty (prep::highId, 55)), juce::dontSendNotification);
+            row.low.onChange = [item, &row] () mutable { item.setProperty (fakepiano::preparation::lowId, row.low.getSelectedId(), nullptr); };
+            row.high.onChange = [item, &row] () mutable { item.setProperty (fakepiano::preparation::highId, row.high.getSelectedId(), nullptr); };
+            setupSlider (row.position, 0.02, 0.5, static_cast<double> (item.getProperty (prep::positionId, 0.12)));
+            setupSlider (row.amount, 0.0, 1.0, static_cast<double> (item.getProperty (prep::amountId, 1.0)));
+            row.position.onValueChange = [item, &row] () mutable { item.setProperty (fakepiano::preparation::positionId, row.position.getValue(), nullptr); };
+            row.amount.onValueChange = [item, &row] () mutable { item.setProperty (fakepiano::preparation::amountId, row.amount.getValue(), nullptr); };
+            for (auto* component : std::initializer_list<juce::Component*> { &row.type, &row.low, &row.high, &row.position, &row.amount })
+            {
+                component->setWantsKeyboardFocus (false);
+                component->setMouseClickGrabsKeyboardFocus (false);
+                addAndMakeVisible (component);
+            }
+        }
+        setSize (520, 44 + rowCount * 32 + 42);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (ink);
+        g.setFont (uiFont (13.0f, true));
+        g.drawText ("Objects on the strings", 14, 8, 300, 18, juce::Justification::centredLeft);
+        g.setColour (soft);
+        g.setFont (uiFont (9.0f, true));
+        const std::array<std::pair<const char*, int>, 5> heads { { { "OBJECT", 14 }, { "FROM", 124 }, { "TO", 198 },
+                                                                    { "WHERE (BRIDGE TO MIDDLE)", 272 }, { "AMOUNT", 400 } } };
+        for (const auto& [text, x] : heads)
+            g.drawText (text, x, 28, 140, 12, juce::Justification::centredLeft);
+        g.setFont (uiFont (11.0f));
+        g.drawFittedText ("A key takes the first row that holds it. Prepare scales them all;\n"
+                          "a change reaches a key on its next note from silence.",
+                          juce::Rectangle<int> (14, getHeight() - 38, getWidth() - 28, 32),
+                          juce::Justification::centredLeft, 2);
+    }
+
+    void resized() override
+    {
+        for (int r = 0; r < rowCount; ++r)
+        {
+            auto& row = rows[static_cast<std::size_t> (r)];
+            const auto y = 44 + r * 32;
+            row.type.setBounds (14, y, 102, 24);
+            row.low.setBounds (124, y, 66, 24);
+            row.high.setBounds (198, y, 66, 24);
+            row.position.setBounds (272, y, 120, 24);
+            row.amount.setBounds (400, y, 106, 24);
+        }
+    }
+
+private:
+    struct Row
+    {
+        juce::ComboBox type, low, high;
+        juce::Slider position, amount;
+    };
+
+    static void setupSlider (juce::Slider& slider, double low, double high, double value)
+    {
+        slider.setSliderStyle (juce::Slider::LinearHorizontal);
+        slider.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+        slider.setRange (low, high, 0.001);
+        slider.setValue (value, juce::dontSendNotification);
+    }
+
+    juce::ValueTree tree;
+    std::array<Row, rowCount> rows;
+};
+
+//==============================================================================
+// Prepare: drag to set how much of the preparation list is on the strings;
+// click to open the list.
+class FakePianoAudioProcessorEditor::PrepareControl final : public juce::Component
+{
+public:
+    explicit PrepareControl (FakePianoAudioProcessor& owner)
+        : processor (owner),
+          parameter (*owner.getParameterState().getParameter ("prepare")),
+          attachment (parameter, [this] (float) { repaint(); })
+    {
+        attachment.sendInitialUpdate();
+        setWantsKeyboardFocus (false);
+        setMouseClickGrabsKeyboardFocus (false);
+        setMouseCursor (juce::MouseCursor::UpDownLeftRightResizeCursor);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced (0.75f);
+        g.setColour (isMouseOver() ? card : card.withAlpha (0.75f));
+        g.fillRoundedRectangle (area, 6.0f);
+        const auto value = parameter.getValue();
+        if (value > 0.0f)
+        {
+            g.setColour (felt.withAlpha (0.28f));
+            g.fillRoundedRectangle (area.withWidth (area.getWidth() * value), 6.0f);
+        }
+        g.setColour (ink);
+        g.drawRoundedRectangle (area, 6.0f, 1.5f);
+        g.setFont (uiFont (12.5f));
+        g.drawText ("Prepare", getLocalBounds().reduced (10, 0), juce::Justification::centredLeft);
+        g.setFont (monoFont (11.0f));
+        g.drawText (juce::String (juce::roundToInt (value * 100.0f)) + " %",
+                    getLocalBounds().reduced (10, 0), juce::Justification::centredRight);
+    }
+
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+
+    void mouseDown (const juce::MouseEvent&) override
+    {
+        startValue = parameter.getValue();
+        dragging = false;
+    }
+
+    void mouseDrag (const juce::MouseEvent& event) override
+    {
+        const auto moved = event.getDistanceFromDragStartX() - event.getDistanceFromDragStartY();
+        if (! dragging && std::abs (moved) < 3)
+            return;
+        if (! dragging)
+        {
+            attachment.beginGesture();
+            dragging = true;
+        }
+        attachment.setValueAsPartOfGesture (juce::jlimit (0.0f, 1.0f, startValue + static_cast<float> (moved) / 150.0f));
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        if (dragging)
+        {
+            attachment.endGesture();
+            return;
+        }
+        auto panel = std::make_unique<PreparationPanel> (processor.getParameterState().state);
+        juce::CallOutBox::launchAsynchronously (std::move (panel), getScreenBounds(), nullptr);
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent&) override {}
+
+private:
+    FakePianoAudioProcessor& processor;
+    juce::RangedAudioParameter& parameter;
+    juce::ParameterAttachment attachment;
+    float startValue = 0.0f;
+    bool dragging = false;
+};
+
+//==============================================================================
 class FakePianoAudioProcessorEditor::Content final : public juce::Component
 {
 public:
     Content (FakePianoAudioProcessor& processor, FakePianoAudioProcessorEditor& editor)
         : backdrop (loadImage (BinaryData::backdrop2x_png, BinaryData::backdrop2x_pngSize)),
           presetBox (processor.getPresets()), keys (processor.getKeyboardState()),
-          feltLever (processor)
+          feltLever (processor), prepareControl (processor)
     {
 
         auto& presets = processor.getPresets();
@@ -496,7 +693,7 @@ public:
         save.onClick = [&editor] { editor.showSaveDialog(); };
 
         for (auto* component : std::initializer_list<juce::Component*> {
-                 &previous, &presetBox, &next, &save, &randomise, &meter, &keys, &feltLever })
+                 &previous, &presetBox, &next, &save, &randomise, &meter, &keys, &feltLever, &prepareControl })
             addAndMakeVisible (component);
         // Keys belong to the DAW (its computer keyboard and space bar): nothing
         // here takes keyboard focus when clicked (FakePiano#11).
@@ -544,6 +741,7 @@ public:
         randomise.setBounds (368, 13, 70, 28);
         meter.setBounds (699, 15, 64, 24);
         feltLever.setBounds (22, 208, 64, 36); // on the fallboard, left of the name
+        prepareControl.setBounds (446, 13, 120, 28);
 
         // Realism is the big knob in the middle, three small knobs either side.
         constexpr int bigWidth = 150, smallWidth = 92, top = 48;
@@ -578,6 +776,7 @@ public:
     Meter meter;
     Keys keys;
     FeltLever feltLever;
+    PrepareControl prepareControl;
 
 private:
     std::array<std::unique_ptr<Knob>, 6> knobs;
@@ -648,3 +847,8 @@ void FakePianoAudioProcessorEditor::showSaveDialog()
                              true);
 }
 
+
+std::unique_ptr<juce::Component> FakePianoAudioProcessorEditor::createPreparationPanel (FakePianoAudioProcessor& processor)
+{
+    return std::make_unique<PreparationPanel> (processor.getParameterState().state);
+}

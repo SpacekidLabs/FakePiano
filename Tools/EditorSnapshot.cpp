@@ -1,7 +1,9 @@
 // Saves a PNG of the FakePiano editor, for checking the look without a DAW.
-//   FakePianoEditorSnapshot out.png [scale] [midi notes to hold...] [mute]
+//   FakePianoEditorSnapshot out.png [scale] [midi notes to hold...] [mute] [preset=N] [panel]
+// preset=N loads factory sound N; panel saves the preparation list instead.
 #include <JuceHeader.h>
 
+#include "PluginEditor.h"
 #include "PluginProcessor.h"
 
 int main (int argc, char* argv[])
@@ -13,13 +15,20 @@ int main (int argc, char* argv[])
     }
 
     const juce::ScopedJuceInitialiser_GUI gui;
-    FakePianoAudioProcessor processor;
+    // the processor holds megabytes of string buffers: never on the stack
+    auto processorOwner = std::make_unique<FakePianoAudioProcessor>();
+    auto& processor = *processorOwner;
     const auto scale = argc > 2 ? juce::String (argv[2]).getFloatValue() : 2.0f;
-    auto mute = false;
+    auto mute = false, panel = false;
     for (int i = 3; i < argc; ++i)
     {
-        if (juce::String (argv[i]) == "mute")
+        const juce::String arg (argv[i]);
+        if (arg == "mute")
             mute = true;
+        else if (arg == "panel")
+            panel = true;
+        else if (arg.startsWith ("preset="))
+            processor.getPresets().loadFactory (arg.fromFirstOccurrenceOf ("=", false, false).getIntValue());
         else
             processor.getKeyboardState().noteOn (1, juce::String (argv[i]).getIntValue(), 1.0f);
     }
@@ -36,7 +45,24 @@ int main (int argc, char* argv[])
     }
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditorAndMakeActive());
-    const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, scale);
+    std::unique_ptr<juce::Component> list;
+    if (panel)
+    {
+        list = FakePianoAudioProcessorEditor::createPreparationPanel (processor);
+        list->setLookAndFeel (&editor->getLookAndFeel());
+    }
+    auto& shown = panel ? *list : static_cast<juce::Component&> (*editor);
+    juce::Image image (juce::Image::ARGB, juce::roundToInt (static_cast<float> (shown.getWidth()) * scale),
+                       juce::roundToInt (static_cast<float> (shown.getHeight()) * scale), true);
+    {
+        juce::Graphics g (image);
+        if (panel)
+            g.fillAll (juce::Colour (0xffe4ddcc));
+        g.addTransform (juce::AffineTransform::scale (scale));
+        shown.paintEntireComponent (g, true);
+    }
+    if (list != nullptr)
+        list->setLookAndFeel (nullptr);
 
     juce::File file (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));
     file.deleteFile();

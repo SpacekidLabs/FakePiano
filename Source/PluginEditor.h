@@ -20,6 +20,9 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    // The preparation list on its own, for FakePianoEditorSnapshot.
+    static std::unique_ptr<juce::Component> createPreparationPanel (FakePianoAudioProcessor&);
+
     static constexpr int designWidth = 780;
     static constexpr int designHeight = 440;
 
@@ -29,6 +32,8 @@ private:
     class PresetBox;
     class Meter;
     class FeltLever;
+    class PreparationPanel;
+    class PrepareControl;
     class Keys;
     class Content;
 

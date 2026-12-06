@@ -15,7 +15,9 @@ constexpr int block = 128;
 
 double render (int note, double expected)
 {
-    FakePianoAudioProcessor processor;
+    // the processor holds megabytes of string buffers: never on the stack
+    auto processorOwner = std::make_unique<FakePianoAudioProcessor>();
+    auto& processor = *processorOwner;
     // Imperfection detunes each key/string on purpose; take it out to measure
     // the tuning alone.
     processor.getParameterState().getParameter ("imperfection")->setValueNotifyingHost (0.0f);
