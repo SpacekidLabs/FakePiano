@@ -984,6 +984,141 @@ void testRealismChangeAppliesOnNextStrike (TestContext& context)
     }
     context.expect (identical, "a strike after moving Realism matches an engine prepared at that value");
 }
+std::vector<fakepiano::StereoSample> renderMutePhrase (const fakepiano::FeltPianoParameters& parameters,
+                                                       bool mute, float velocity = 0.6f,
+                                                       bool toggledFirst = false)
+{
+    auto engine = std::make_unique<fakepiano::FeltPianoEngine>();
+    engine->setParameters (parameters);
+    engine->prepare (sampleRate);
+    if (toggledFirst)
+    {
+        engine->setFeltMute (! mute);
+        engine->setFeltMute (mute);
+    }
+    else
+        engine->setFeltMute (mute);
+    std::vector<fakepiano::StereoSample> output;
+    output.reserve (72000);
+    for (int sample = 0; sample < 72000; ++sample)
+    {
+        if (sample == 0)
+            for (const auto note : { 48, 60, 64, 67 })
+                engine->noteOn (note, velocity);
+        if (sample == 24000)
+            engine->noteOn (72, velocity);
+        if (sample == 48000)
+            for (const auto note : { 48, 60, 64, 67, 72 })
+                engine->noteOff (note);
+        output.push_back (engine->processSample());
+    }
+    return output;
+}
+
+// Brightness: the RMS of the sample-to-sample difference over the RMS (rises
+// with the high partials).
+double brightness (const std::vector<fakepiano::StereoSample>& samples, int start, int end)
+{
+    double level = 0.0, edge = 0.0;
+    for (int index = std::max (1, start); index < end; ++index)
+    {
+        const auto x = static_cast<double> (samples[static_cast<std::size_t> (index)].left);
+        const auto d = x - samples[static_cast<std::size_t> (index - 1)].left;
+        level += x * x;
+        edge += d * d;
+    }
+    return std::sqrt (edge / std::max (1.0e-20, level));
+}
+
+void testFeltMute (TestContext& context)
+{
+    const fakepiano::FeltPianoParameters defaults;
+    // off is exactly today, even after it was on
+    const auto open = renderMutePhrase (defaults, false);
+    const auto toggled = renderMutePhrase (defaults, false, 0.6f, true);
+    bool identical = true;
+    for (std::size_t sample = 0; sample < open.size(); ++sample)
+        identical = identical && open[sample].left == toggled[sample].left
+                    && open[sample].right == toggled[sample].right;
+    context.expect (identical, "felt mute off renders bit-identically to before it existed");
+
+    // on: much softer and darker, and still dynamic
+    const auto muted = renderMutePhrase (defaults, true);
+    const auto openDb = 20.0 * std::log10 (rmsBetween (open, 0, 24000));
+    const auto mutedDb = 20.0 * std::log10 (rmsBetween (muted, 0, 24000));
+    // the strings' tone, after the hammer and key noise (which the mute
+    // brings closer, so they are left out here)
+    const auto openBright = brightness (open, 2400, 24000);
+    const auto mutedBright = brightness (muted, 2400, 24000);
+    std::cout << "felt mute: " << mutedDb - openDb << " dB, brightness "
+              << openBright << " -> " << mutedBright << '\n';
+    context.expect (mutedDb < openDb - 8.0, "felt mute is at least 8 dB softer");
+    context.expect (mutedBright < 0.8 * openBright, "felt mute is darker");
+    const auto soft = renderMutePhrase (defaults, true, 0.25f);
+    const auto hard = renderMutePhrase (defaults, true, 0.95f);
+    context.expect (20.0 * std::log10 (rmsBetween (hard, 0, 24000) / rmsBetween (soft, 0, 24000)) > 10.0,
+                    "felt mute still plays dynamically");
+    bool finite = true;
+    for (const auto& sample : hard)
+        finite = finite && std::isfinite (sample.left) && std::abs (sample.left) < 1.0f;
+    context.expect (finite, "felt mute stays finite and under 0 dBFS");
+
+    // flipping it changes the next strikes only: ringing notes carry on
+    auto a = std::make_unique<fakepiano::FeltPianoEngine>();
+    auto b = std::make_unique<fakepiano::FeltPianoEngine>();
+    a->prepare (sampleRate);
+    b->prepare (sampleRate);
+    a->setSustainPedal (true);
+    b->setSustainPedal (true);
+    a->noteOn (60, 0.7f);
+    b->noteOn (60, 0.7f);
+    bool ringingUnchanged = true, nextDiffers = false;
+    for (int sample = 0; sample < 48000; ++sample)
+    {
+        if (sample == 9600)
+            b->setFeltMute (true);
+        if (sample == 24000)
+        {
+            a->noteOn (67, 0.7f);
+            b->noteOn (67, 0.7f);
+        }
+        const auto x = a->processSample();
+        const auto y = b->processSample();
+        if (sample < 24000)
+            ringingUnchanged = ringingUnchanged && x.left == y.left && x.right == y.right;
+        else
+            nextDiffers = nextDiffers || x.left != y.left;
+    }
+    context.expect (ringingUnchanged && nextDiffers, "felt mute changes the next strike, not ringing notes");
+}
+
+void testFeltMutePresetsSitLevel (TestContext& context)
+{
+    // Felt Rail and Muted Room (Presets.cpp) against Felt Upright, the same
+    // phrase at a medium touch: within 2.5 dB.
+    auto make = [] (float felt, float dynamics, float mechanics, float imperfection,
+                    float stereo, float output, float realism) {
+        fakepiano::FeltPianoParameters p;
+        p.felt = felt;
+        p.dynamics = dynamics;
+        p.mechanics = mechanics;
+        p.imperfection = imperfection;
+        p.stereoWidth = stereo;
+        p.outputDb = output;
+        p.realism = realism;
+        return p;
+    };
+    const auto upright = renderMutePhrase (make (0.65f, 0.65f, 0.70f, 0.55f, 0.75f, -6.0f, 0.50f), false);
+    const auto rail = renderMutePhrase (make (0.70f, 0.55f, 0.80f, 0.50f, 0.55f, 6.0f, 0.45f), true);
+    const auto room = renderMutePhrase (make (0.60f, 0.65f, 0.85f, 0.60f, 0.80f, 4.5f, 0.80f), true);
+    const auto reference = 20.0 * std::log10 (rmsBetween (upright, 0, 48000));
+    const auto railDb = 20.0 * std::log10 (rmsBetween (rail, 0, 48000)) - reference;
+    const auto roomDb = 20.0 * std::log10 (rmsBetween (room, 0, 48000)) - reference;
+    std::cout << "felt mute presets vs Felt Upright: Felt Rail " << railDb << " dB, Muted Room "
+              << roomDb << " dB\n";
+    context.expect (std::abs (railDb) < 2.5 && std::abs (roomDb) < 2.5, "felt mute presets sit level");
+}
+
 void testEveryHeldNoteDecays (TestContext& context)
 {
     // The string/soundboard loop must stay passive on every key: a held note
@@ -1115,6 +1250,8 @@ int main()
     testRealismChangeAppliesOnNextStrike (context);
     testEveryHeldNoteDecays (context);
     testRetunedKeys (context);
+    testFeltMute (context);
+    testFeltMutePresetsSitLevel (context);
 
     if (context.failures != 0)
     {

@@ -424,12 +424,69 @@ private:
 };
 
 //==============================================================================
+// The felt rail's lever on the fallboard (FakePiano#15): a slot with a round
+// handle, left = off, right = on. It shows the rail as the engine has it, so
+// the middle pedal (CC 66) moves it too; a click flips the saved setting.
+class FakePianoAudioProcessorEditor::FeltLever final : public juce::Component
+{
+public:
+    explicit FeltLever (FakePianoAudioProcessor& owner)
+        : processor (owner),
+          parameter (*owner.getParameterState().getParameter ("feltmute")),
+          attachment (parameter, [this] (float) { repaint(); })
+    {
+        attachment.sendInitialUpdate();
+        setWantsKeyboardFocus (false);
+        setMouseClickGrabsKeyboardFocus (false);
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+
+    void refresh()
+    {
+        if (processor.isFeltMuteOn() != shownOn)
+            repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        shownOn = processor.isFeltMuteOn();
+        g.setColour (ink);
+        drawSpaced (g, "FELT MUTE", uiFont (9.0f, true), 1.0f, 32.0f, 10.0f);
+        const auto slot = juce::Rectangle<float> (8.0f, 17.0f, 48.0f, 14.0f);
+        g.setColour (shownOn ? felt.withAlpha (0.25f) : track);
+        g.fillRoundedRectangle (slot, 7.0f);
+        g.setColour (ink);
+        g.drawRoundedRectangle (slot, 7.0f, 1.3f);
+        const auto handle = juce::Rectangle<float> (18.0f, 18.0f)
+                                .withCentre ({ shownOn ? slot.getRight() - 7.0f : slot.getX() + 7.0f,
+                                               slot.getCentreY() });
+        g.setColour (shownOn ? felt : card);
+        g.fillEllipse (handle);
+        g.setColour (ink);
+        g.drawEllipse (handle, 1.4f);
+    }
+
+    void mouseUp (const juce::MouseEvent& event) override
+    {
+        if (event.mouseWasClicked())
+            attachment.setValueAsCompleteGesture (parameter.getValue() > 0.5f ? 0.0f : 1.0f);
+    }
+
+private:
+    FakePianoAudioProcessor& processor;
+    juce::RangedAudioParameter& parameter;
+    juce::ParameterAttachment attachment;
+    bool shownOn = false;
+};
+
+//==============================================================================
 class FakePianoAudioProcessorEditor::Content final : public juce::Component
 {
 public:
     Content (FakePianoAudioProcessor& processor, FakePianoAudioProcessorEditor& editor)
         : backdrop (loadImage (BinaryData::backdrop2x_png, BinaryData::backdrop2x_pngSize)),
-          presetBox (processor.getPresets()), keys (processor.getKeyboardState())
+          presetBox (processor.getPresets()), keys (processor.getKeyboardState()),
+          feltLever (processor)
     {
 
         auto& presets = processor.getPresets();
@@ -439,7 +496,7 @@ public:
         save.onClick = [&editor] { editor.showSaveDialog(); };
 
         for (auto* component : std::initializer_list<juce::Component*> {
-                 &previous, &presetBox, &next, &save, &randomise, &meter, &keys })
+                 &previous, &presetBox, &next, &save, &randomise, &meter, &keys, &feltLever })
             addAndMakeVisible (component);
         // Keys belong to the DAW (its computer keyboard and space bar): nothing
         // here takes keyboard focus when clicked (FakePiano#11).
@@ -486,6 +543,7 @@ public:
         save.setBounds (311, 13, 50, 28);
         randomise.setBounds (368, 13, 70, 28);
         meter.setBounds (699, 15, 64, 24);
+        feltLever.setBounds (22, 208, 64, 36); // on the fallboard, left of the name
 
         // Realism is the big knob in the middle, three small knobs either side.
         constexpr int bigWidth = 150, smallWidth = 92, top = 48;
@@ -519,6 +577,7 @@ public:
     PresetBox presetBox;
     Meter meter;
     Keys keys;
+    FeltLever feltLever;
 
 private:
     std::array<std::unique_ptr<Knob>, 6> knobs;
@@ -562,6 +621,7 @@ void FakePianoAudioProcessorEditor::resized()
 
 void FakePianoAudioProcessorEditor::timerCallback()
 {
+    content->feltLever.refresh();
     content->keys.refresh();
     content->meter.push (ownerProcessor.takePeak (0), ownerProcessor.takePeak (1));
     content->presetBox.repaint(); // the host may restore a session under us

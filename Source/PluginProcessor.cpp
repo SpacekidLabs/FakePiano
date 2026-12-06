@@ -12,6 +12,7 @@ constexpr auto imperfectionParameter = "imperfection";
 constexpr auto stereoParameter = "stereo";
 constexpr auto outputParameter = "output";
 constexpr auto realismParameter = "realism";
+constexpr auto feltMuteParameter = "feltmute";
 } // namespace
 
 FakePianoAudioProcessor::FakePianoAudioProcessor()
@@ -187,6 +188,8 @@ FakePianoAudioProcessor::createParameterLayout()
         juce::ParameterID { outputParameter, 1 }, "Output",
         juce::NormalisableRange<float> { -24.0f, 6.0f, 0.1f }, -6.0f,
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { feltMuteParameter, 1 }, "Felt Mute", false));
     return layout;
 }
 
@@ -201,6 +204,9 @@ void FakePianoAudioProcessor::updateEngineParameters() noexcept
     values.outputDb = parameterState.getRawParameterValue (outputParameter)->load();
     values.realism = parameterState.getRawParameterValue (realismParameter)->load();
     engine.setParameters (values);
+    // the felt rail: the editor's lever (saved with the sound) or the middle pedal
+    engine.setFeltMute (parameterState.getRawParameterValue (feltMuteParameter)->load() > 0.5f
+                        || middlePedalDown);
 }
 
 void FakePianoAudioProcessor::tuneIdleKeys() noexcept
@@ -246,6 +252,11 @@ void FakePianoAudioProcessor::handleMidiMessage (const juce::MidiMessage& messag
         engine.noteOff (message.getNoteNumber());
     else if (message.isController() && message.getControllerNumber() == 64)
         engine.setSustainPedal (message.getControllerValue() >= 64);
+    else if (message.isController() && message.getControllerNumber() == feltMuteController)
+    {
+        middlePedalDown = message.getControllerValue() >= 64;
+        updateEngineParameters();
+    }
     else if (message.isAllNotesOff())
         engine.allNotesOff (false);
     else if (message.isAllSoundOff())

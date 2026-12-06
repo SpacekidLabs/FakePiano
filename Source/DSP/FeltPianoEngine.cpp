@@ -2677,8 +2677,14 @@ void FeltPianoEngine::injectStrike (PianoKey& key, float velocity) noexcept
     const auto levelDb = -3.0f - rangeDb * (1.0f - touch)
                          + brightnessTrim + bassLift
                          + forceVariation * (0.25f + 0.75f * imperfection);
-    const auto level = decibelsToGain (levelDb);
-    const auto cutoffBase = 1400.0f * std::pow (2.0f, 1.55f * texture);
+    // The felt rail: the hammer hits through an extra layer of felt, so the
+    // contact is longer, softer and more hysteretic, the strike quieter and
+    // darker. All in the contact; nothing filters the output. Above the
+    // midpoint the felt gets a little thicker ("fuzzier").
+    const auto mute = feltMute ? 1.0f + 0.5f * targetRealismUp : 0.0f;
+    const auto unmutedLevel = decibelsToGain (levelDb);
+    const auto level = decibelsToGain (levelDb - 11.0f * mute);
+    const auto cutoffBase = 1400.0f * std::pow (2.0f, 1.55f * texture - 1.3f * mute);
     const auto cutoff = cutoffBase
                         * std::pow (2.0f, 0.55f - 1.1f * parameters.felt)
                         * std::pow (2.0f,
@@ -2761,16 +2767,18 @@ void FeltPianoEngine::injectStrike (PianoKey& key, float velocity) noexcept
             * (1.03f - 0.62f * rangePosition * rangePosition)
             * std::exp (hardnessVariation * (0.055f + 0.22f * imperfection))
             * (1.0f - 0.25f * targetRealismUp), // a harder, quicker strike above the midpoint
-        0.42f, 2.40f);
+        0.42f, 2.40f)
+        * (1.0f + 2.0f * mute); // through the rail: 3x as long (3.75x above the midpoint)
     contact->contactSamples = std::clamp (
         static_cast<int> (contactMs * 0.001f * static_cast<float> (sampleRate)),
-        8, static_cast<int> (0.006f * sampleRate));
+        8, static_cast<int> ((mute > 0.0f ? 0.016f : 0.006f) * sampleRate));
     contact->sampleIndex = 0;
-    contact->bodyGain = level * 0.30f;
+    // muted, the hammer's own thud stays nearer its open level: you hear the action
+    contact->bodyGain = (mute > 0.0f ? 0.55f * unmutedLevel : level) * 0.30f;
     const auto contactHardness = std::clamp (
         0.55f * (1.0f - parameters.felt) + 0.45f * texture
             + 0.04f * imperfection * hardnessVariation,
-        0.0f, 1.0f);
+        0.0f, 1.0f) * (1.0f - 0.6f * std::min (1.0f, mute));
     const auto hammerPhaseStep = pi / static_cast<float> (contact->contactSamples);
     contact->hammerVelocity = hammerPhaseStep;
     contact->hammerStiffness = hammerPhaseStep * hammerPhaseStep;
@@ -2779,7 +2787,8 @@ void FeltPianoEngine::injectStrike (PianoKey& key, float velocity) noexcept
                                                    2.0f * hammerPhaseStep);
     contact->stringMotionScale = 4.5f + 2.0f * texture + 0.9f * imperfection;
     contact->feltHysteresis = 0.10f + 0.06f * parameters.felt
-                              + 0.025f * imperfection * std::abs (hardnessVariation);
+                              + 0.025f * imperfection * std::abs (hardnessVariation)
+                              + 0.14f * mute;
     contact->maximumDelaySamples = 0;
 
     const auto reciprocalNormalisation = 1.0f
@@ -2856,7 +2865,8 @@ void FeltPianoEngine::injectStrike (PianoKey& key, float velocity) noexcept
                                     * std::pow (2.0f,
                                                 0.25f * (0.50f - parameters.felt))
                                     * std::pow (2.0f, hammerBrightnessOctaves * std::max (0.0f, texture - 0.516f))
-                                    + 1.80f * upperRegister * upperRegister;
+                                    * std::pow (2.0f, -1.0f * mute)
+                                    + 1.80f * upperRegister * upperRegister * (1.0f - 0.5f * std::min (1.0f, mute));
         const auto stringCutoff = std::min (
             cutoff * (1.0f + 1.80f * upperRegister * upperRegister),
             key.strings[arrayIndex].frequency * relativeCutoff);
@@ -3020,6 +3030,9 @@ void FeltPianoEngine::launchTransient (PianoKey& key,
         static_cast<std::uint64_t> (key.strikeCounter) * 257ULL + typeValue * 17ULL);
     slot->start (type, sampleRate, seed, velocityTexture, variation,
                  key.bridgePosition, delaySamples);
+    // with the strings muffled by the felt rail the action is closer
+    if (feltMute && type == TransientType::keyBed)
+        slot->gain *= 1.5f;
 }
 
 FeltPianoEngine::PianoKey* FeltPianoEngine::chooseKeyToSteal() noexcept

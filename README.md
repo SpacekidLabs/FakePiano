@@ -58,7 +58,7 @@ The first milestone covers MIDI notes 36 through 96 (Ableton Live 12's C1-C6),
 uses simple sustain-pedal behavior, and targets 32 simultaneously sounding
 keys on a base Apple Silicon M1 at 48 kHz with a 128-sample buffer. The plugin
 targets universal (Apple Silicon and Intel) VST3, CLAP and AU instruments on macOS
-11 or later and ships with eight factory presets spread along Realism; Felt
+11 or later and ships with ten factory presets spread along Realism; Felt
 Upright (50%) is the canonical one.
 
 ## Build on macOS
@@ -136,6 +136,15 @@ be dragged directly into Ableton Live 12.
   canonical preset defaults to 55%
 - Stereo: player-perspective keyboard and soundboard width
 - Output: final level
+- Felt Mute (the lever on the fallboard, or the middle pedal, CC 66): an
+  upright's practice-pedal felt rail between the hammers and the strings.
+  The hammer strikes through an extra layer of felt: a contact about 3x as
+  long (a little thicker above 50 % Realism), softer and more hysteretic, so
+  notes are about 13 dB quieter and much darker while the hammer thud and the
+  key noise stay close. It is all in the contact model (no output filter).
+  Switching it changes the next strikes only; ringing notes carry on. Off is
+  bit-identical to the piano without it. Saved with presets; the factory
+  presets Felt Rail and Muted Room have it on.
 
 ## Microtonal tuning (MTS-ESP)
 

@@ -27,7 +27,7 @@ public:
     static juce::File getUserFolder();
 
 private:
-    void setValues (const std::array<float, 7>& values);
+    void setValues (const std::array<float, 8>& values);
     void setCurrentName (const juce::String& name);
     void refreshUserFiles();
 

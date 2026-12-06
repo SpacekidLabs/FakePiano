@@ -75,6 +75,11 @@ public:
     // costs nothing at note-on. Returns true if the key had to be re-strung.
     bool tuneIdleKey (int midiNote, float frequency) noexcept;
     void setSustainPedal (bool isDown) noexcept;
+    // The upright's middle-pedal felt rail (FakePiano#15): a strip of felt
+    // between the hammers and the strings. It changes the next strikes only;
+    // strings already ringing carry on.
+    void setFeltMute (bool isOn) noexcept { feltMute = isOn; }
+    [[nodiscard]] bool isFeltMuteOn() const noexcept { return feltMute; }
     void allNotesOff (bool immediate = false) noexcept;
 
     [[nodiscard]] StereoSample processSample() noexcept;
@@ -467,6 +472,7 @@ private:
     std::uint64_t patchSeed = defaultPatchSeed;
     std::uint64_t ageCounter = 0;
     bool sustainPedalDown = false;
+    bool feltMute = false;
     bool prepared = false;
     float radiusSmoothing = 0.0f;
     float energySmoothing = 0.0f;

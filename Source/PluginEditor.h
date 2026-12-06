@@ -28,6 +28,7 @@ private:
     class Knob;
     class PresetBox;
     class Meter;
+    class FeltLever;
     class Keys;
     class Content;
 

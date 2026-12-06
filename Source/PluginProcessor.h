@@ -47,8 +47,14 @@ public:
     // For the editor: notes played on the on-screen keys (and the host's notes,
     // so the keys move), the output peak since the last call, and the presets.
     juce::MidiKeyboardState& getKeyboardState() noexcept { return keyboardState; }
+    // the felt rail as the engine has it: the lever or the middle pedal
+    bool isFeltMuteOn() const noexcept { return engine.isFeltMuteOn(); }
     float takePeak (int channel) noexcept { return peaks[static_cast<std::size_t> (channel)].exchange (0.0f); }
     fakepiano::PresetManager& getPresets() noexcept { return presets; }
+
+    // The felt mute also follows the middle pedal (CC 66), where an upright
+    // keeps its felt rail (FakePiano#15).
+    static constexpr int feltMuteController = 66;
 
 private:
     void updateEngineParameters() noexcept;
@@ -57,6 +63,7 @@ private:
 
     MTSClient* mtsClient = nullptr;
     int tuningCursor = 0;
+    bool middlePedalDown = false;
     fakepiano::FeltPianoEngine engine;
     juce::AudioProcessorValueTreeState parameterState;
     fakepiano::PresetManager presets { parameterState };
