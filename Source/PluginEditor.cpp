@@ -140,6 +140,8 @@ public:
         slider.setDoubleClickReturnValue (
             true, static_cast<double> (parameter.convertFrom0to1 (parameter.getDefaultValue())));
         slider.onValueChange = [this] { repaint(); };
+        slider.setWantsKeyboardFocus (false);
+        slider.setMouseClickGrabsKeyboardFocus (false);
         addAndMakeVisible (slider);
     }
 
@@ -439,6 +441,14 @@ public:
         for (auto* component : std::initializer_list<juce::Component*> {
                  &previous, &presetBox, &next, &save, &randomise, &meter, &keys })
             addAndMakeVisible (component);
+        // Keys belong to the DAW (its computer keyboard and space bar): nothing
+        // here takes keyboard focus when clicked (FakePiano#11).
+        for (auto* button : { &previous, &next, &save, &randomise })
+        {
+            button->setWantsKeyboardFocus (false);
+            button->setMouseClickGrabsKeyboardFocus (false);
+        }
+        keys.setMouseClickGrabsKeyboardFocus (false);
 
         constexpr std::array<const char*, 6> ids {
             "felt", "dynamics", "mechanics", "imperfection", "stereo", "output"

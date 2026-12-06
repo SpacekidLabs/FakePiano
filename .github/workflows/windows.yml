@@ -1,0 +1,91 @@
+name: Windows
+
+# Builds the Windows (x64) VST3 + CLAP and checks the VST3 with pluginval.
+# The zip is kept as a download on the run's page (Actions → Windows → the run → Artifacts),
+# for testing on Windows before it goes on a release. Pushes to main and windows-build also put it on the
+# "windows-test" pre-release, whose download link works without a GitHub account (for testers).
+# Unsigned: no code-signing certificate.
+
+on:
+  push:
+    branches: ["main", "windows-build"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # the "windows-test" pre-release
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PLUGINVAL_VERSION: v1.0.4
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the VST3 and CLAP
+        run: |
+          cmake -B build -A x64
+          cmake --build build --config Release --target FakePiano_VST3 FakePiano_CLAP --parallel
+
+      - name: Run pluginval on the VST3
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pluginval.zip" \
+            "https://github.com/Tracktion/pluginval/releases/download/$PLUGINVAL_VERSION/pluginval_Windows.zip"
+          unzip -q -o "$RUNNER_TEMP/pluginval.zip" -d "$RUNNER_TEMP/pluginval"
+          "$RUNNER_TEMP/pluginval/pluginval.exe" \
+            --strictness-level 5 --skip-gui-tests --validate-in-process --timeout-ms 300000 \
+            --validate "$(cygpath -w "$PWD/build/FakePiano_artefacts/Release/VST3/FakePiano.vst3")" 2>&1 | tee "$RUNNER_TEMP/pluginval.log" || {
+            { echo '### pluginval failed on Windows'; echo '```'; tail -80 "$RUNNER_TEMP/pluginval.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+      - name: Make the zip
+        run: |
+          VERSION="$(sed -n 's/^project(FakePiano VERSION \(.*\))/\1/p' CMakeLists.txt)"
+          NAME="FakePiano-$VERSION-windows-x64"
+          mkdir -p "target/zip/$NAME"
+          cp -R "build/FakePiano_artefacts/Release/VST3/FakePiano.vst3" "build/FakePiano_artefacts/Release/CLAP/FakePiano.clap" "target/zip/$NAME/"
+          cat > "target/zip/$NAME/INSTALL.txt" <<'EOF'
+          FakePiano for Windows (64-bit) - SpaceKidLabs
+
+          Copy the plugin you want into your plug-in folder, then rescan plug-ins in your DAW:
+
+            FakePiano.vst3  ->  C:\Program Files\Common Files\VST3\
+            FakePiano.clap  ->  C:\Program Files\Common Files\CLAP\
+
+          The plugins are not code-signed. If Windows blocks the zip, right-click it,
+          choose Properties, tick "Unblock" and press OK before unzipping.
+          EOF
+          sed -i 's/$/\r/' "target/zip/$NAME/INSTALL.txt"
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+          # No version in the zip's name, so links to it (spacekidlabs.com/beta) survive a version bump.
+          (cd target/zip && 7z a -tzip -bso0 "FakePiano-windows-x64.zip" "$NAME")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: target/zip/${{ env.NAME }}
+          if-no-files-found: error
+
+      - name: Put the zip on the windows-test pre-release
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/windows-build'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-test
+          name: Windows test build
+          prerelease: true
+          body: "Untested Windows (64-bit) build for testers, rebuilt on every change. Not a release yet. Unzip it and follow INSTALL.txt."
+          files: target/zip/FakePiano-windows-x64.zip
+          fail_on_unmatched_files: true

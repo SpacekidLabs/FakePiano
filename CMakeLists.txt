@@ -52,7 +52,7 @@ juce_add_plugin(FakePiano
     BUNDLE_ID "com.openfeltlab.fakepiano"
     PLUGIN_MANUFACTURER_CODE OFLb
     PLUGIN_CODE FkPn
-    FORMATS VST3
+    FORMATS VST3 AU
     PRODUCT_NAME "FakePiano"
     DESCRIPTION "A sample-free procedural felt piano"
     IS_SYNTH TRUE
@@ -114,6 +114,11 @@ if(APPLE)
         COMMAND /usr/bin/codesign --force --deep --sign -
                 "$<TARGET_BUNDLE_DIR:FakePiano_CLAP>"
         COMMENT "Ad-hoc signing FakePiano CLAP"
+        VERBATIM)
+    add_custom_command(TARGET FakePiano_AU POST_BUILD
+        COMMAND /usr/bin/codesign --force --deep --sign -
+                "$<TARGET_BUNDLE_DIR:FakePiano_AU>"
+        COMMENT "Ad-hoc signing FakePiano AU"
         VERBATIM)
 endif()
 

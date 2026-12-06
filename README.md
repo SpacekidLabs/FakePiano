@@ -57,7 +57,7 @@ claim.
 The first milestone covers MIDI notes 36 through 96 (Ableton Live 12's C1-C6),
 uses simple sustain-pedal behavior, and targets 32 simultaneously sounding
 keys on a base Apple Silicon M1 at 48 kHz with a 128-sample buffer. The plugin
-targets universal (Apple Silicon and Intel) VST3 and CLAP instruments on macOS
+targets universal (Apple Silicon and Intel) VST3, CLAP and AU instruments on macOS
 11 or later and ships with eight factory presets spread along Realism; Felt
 Upright (50%) is the canonical one.
 
@@ -83,7 +83,7 @@ Requirements:
 /Applications/CMake.app/Contents/bin/ctest --test-dir build --output-on-failure
 ```
 
-The VST3 and CLAP bundles are written beneath
+The VST3, CLAP and AU bundles are written beneath
 `build/FakePiano_artefacts/RelWithDebInfo/`. They are not installed
 automatically.
 
@@ -92,6 +92,12 @@ To build the universal installer, run `scripts/make-pkg.sh`. It writes
 
 - `/Library/Audio/Plug-Ins/VST3/FakePiano.vst3`
 - `/Library/Audio/Plug-Ins/CLAP/FakePiano.clap`
+- `/Library/Audio/Plug-Ins/Components/FakePiano.component` (AU, for Logic Pro;
+  passes `auval -v aumu FkPn OFLb`)
+
+Windows test builds (VST3 + CLAP) come from CI: `.github/workflows/windows.yml`
+builds them, checks the VST3 with pluginval and puts a zip on the
+`windows-test` pre-release.
 
 ## Deterministic reference render
 
